@@ -1,0 +1,164 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "AoC: run current day",
+            "type": "shell",
+            "command": "nimble day ${fileBasenameNoExtension}",
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": {
+                "owner": "nim",
+                "fileLocation": [
+                    "autoDetect",
+                    "${workspaceFolder}"
+                ],
+                "pattern": {
+                    "regexp": "^(.*?)\\((\\d+), (\\d+)\\) (Error|Warning|Hint): (.*)$",
+                    "file": 1,
+                    "line": 2,
+                    "column": 3,
+                    "severity": 4,
+                    "message": 5
+                }
+            }
+        },
+        {
+            "label": "AoC: test current day",
+            "type": "shell",
+            "command": "nimble test ${fileBasenameNoExtension}",
+            "group": "test",
+            "problemMatcher": {
+                "owner": "nim",
+                "fileLocation": [
+                    "autoDetect",
+                    "${workspaceFolder}"
+                ],
+                "pattern": {
+                    "regexp": "^(.*?)\\((\\d+), (\\d+)\\) (Error|Warning|Hint): (.*)$",
+                    "file": 1,
+                    "line": 2,
+                    "column": 3,
+                    "severity": 4,
+                    "message": 5
+                }
+            }
+        },
+        {
+            "label": "AoC: add part 2 test",
+            "type": "shell",
+            "command": "nimble part2 ${input:day}",
+            "problemMatcher": []
+        },
+        {
+            "label": "AoC: visualise current day",
+            "type": "shell",
+            "command": "nimble vis ${fileBasenameNoExtension}",
+            "problemMatcher": {
+                "owner": "nim",
+                "fileLocation": [
+                    "autoDetect",
+                    "${workspaceFolder}"
+                ],
+                "pattern": {
+                    "regexp": "^(.*?)\\((\\d+), (\\d+)\\) (Error|Warning|Hint): (.*)$",
+                    "file": 1,
+                    "line": 2,
+                    "column": 3,
+                    "severity": 4,
+                    "message": 5
+                }
+            }
+        },
+        {
+            "label": "AoC: visualise current day (sample input)",
+            "type": "shell",
+            "command": "nimble vis ${fileBasenameNoExtension} sample",
+            "problemMatcher": {
+                "owner": "nim",
+                "fileLocation": [
+                    "autoDetect",
+                    "${workspaceFolder}"
+                ],
+                "pattern": {
+                    "regexp": "^(.*?)\\((\\d+), (\\d+)\\) (Error|Warning|Hint): (.*)$",
+                    "file": 1,
+                    "line": 2,
+                    "column": 3,
+                    "severity": 4,
+                    "message": 5
+                }
+            }
+        },
+        {
+            "label": "AoC: record current day",
+            "type": "shell",
+            "command": "nimble rec ${fileBasenameNoExtension}",
+            "problemMatcher": {
+                "owner": "nim",
+                "fileLocation": [
+                    "autoDetect",
+                    "${workspaceFolder}"
+                ],
+                "pattern": {
+                    "regexp": "^(.*?)\\((\\d+), (\\d+)\\) (Error|Warning|Hint): (.*)$",
+                    "file": 1,
+                    "line": 2,
+                    "column": 3,
+                    "severity": 4,
+                    "message": 5
+                }
+            }
+        },
+        {
+            "label": "AoC: benchmark all days",
+            "type": "shell",
+            "command": "nimble bench all",
+            "problemMatcher": {
+                "owner": "nim",
+                "fileLocation": [
+                    "autoDetect",
+                    "${workspaceFolder}"
+                ],
+                "pattern": {
+                    "regexp": "^(.*?)\\((\\d+), (\\d+)\\) (Error|Warning|Hint): (.*)$",
+                    "file": 1,
+                    "line": 2,
+                    "column": 3,
+                    "severity": 4,
+                    "message": 5
+                }
+            }
+        },
+        {
+            "label": "AoC: start a new day",
+            "type": "shell",
+            "command": "nimble new ${input:day}",
+            "problemMatcher": {
+                "owner": "nim",
+                "fileLocation": [
+                    "autoDetect",
+                    "${workspaceFolder}"
+                ],
+                "pattern": {
+                    "regexp": "^(.*?)\\((\\d+), (\\d+)\\) (Error|Warning|Hint): (.*)$",
+                    "file": 1,
+                    "line": 2,
+                    "column": 3,
+                    "severity": 4,
+                    "message": 5
+                }
+            }
+        }
+    ],
+    "inputs": [
+        {
+            "id": "day",
+            "type": "promptString",
+            "description": "Day number",
+            "default": "1"
+        }
+    ]
+}

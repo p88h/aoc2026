@@ -1,6 +1,23 @@
+# Nim / nimble
 nimcache/
 nimblecache/
 htmldocs/
 nimble.develop
 nimble.paths
 nimbledeps
+
+# Build output, recordings, screenshots
+out/
+/aoc2026
+*.mp4
+*.m4v
+*.wav
+
+# Puzzle inputs, samples, pages and answers are not to be shared
+inputs/
+.cookie
+
+# OS / editor
+.DS_Store
+*.swp
+*~
