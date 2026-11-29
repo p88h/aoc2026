@@ -17,9 +17,15 @@
 ## low-pass filtered (with a per-note sweep), drums are synthesized (`kick`,
 ## `snare`, `hat`, also usable as sound effects), and a track can play through
 ## a bus with a ping-pong delay.
+##
+## Chip modes (`s.chip = Chip.NES`, see chip.nim) make new notes sound like a
+## classic sound chip: snapped pitches, chip waveforms, stepped volume and the
+## chip's output filtering.
 
 import std/[math, deques]
-import raylib
+import raylib, chip
+
+export chip
 
 const SampleRate* = 48000
 
@@ -42,6 +48,7 @@ type
     cutoff*: float32      ## low-pass cutoff in Hz, 0 = unfiltered
     cutoffEnd*: float32   ## when set, the cutoff slides here over the note's gate
     res*: float32 = 0.707 ## filter resonance (Q); 0.707 is flat, ~5 is a strong peak
+    duty*: float32 = 0.5  ## pulse width of `Square` (chips snap it to what they have)
   Drum* {.pure.} = enum Kick, Snare, Hat, OpenHat
   TrackEvent* = object
     ## One note (or drum hit) of a track; times in samples from the track start.
@@ -78,8 +85,26 @@ type
     cutLeft, fcount: int
     fa1, fa2, fa3, ic1, ic2: float32  ## state-variable filter coefficients and state
     bus: int                 ## 0 = straight to the mix, else a bus index + 1
+    # chip modes (see chip.nim)
+    chip: Chip
+    cw: ChipWave
+    duty, lfo, fq, fqSrc, nacc, held, lvlHeld: float32
+    cwBase: Waveform
+    cwBits, stepIdx, lvlNext, lvlStep: int
+    lfsr: uint32
     gen: int
     alive: bool
+
+  ChipWave = enum
+    cwNative  ## the synth's own waveform
+    cwPulse   ## band-limited pulse of `duty`
+    cwPwm     ## SID pulse with slow pulse-width modulation
+    cwTable   ## 32 steps of `cwBase` in `cwBits` (NES triangle, GB wave channel, Paula samples)
+    cwBuzzSaw ## YM2149 envelope as a tone: 32 log-spaced steps
+    cwBuzzTri
+    cwPoly    ## POKEY distortion: a pulse train gated by a 5-bit polynomial counter
+    cwNoise   ## LFSR noise
+    cwSample  ## 8-bit random samples held at the noise rate (Paula)
 
   Bus = object
     buf: seq[float32]        ## this frame's input, stereo
@@ -116,6 +141,11 @@ type
     delayPos: int
     tracks: seq[Track]
     buses: seq[Bus]
+    chipMode: Chip
+    hp: array[2, array[2, OnePole]]  ## output filters of the chip mode, per stage and channel
+    lpk: float32
+    lpy: array[2, float32]
+    led: array[2, Biquad]
     clock: int               ## samples rendered so far
     musicVolume*: float32    ## volume of tracks (applies to notes starting after a change)
     live: LiveOut
@@ -159,6 +189,18 @@ func panX*(x, width: float): float32 = float32(clamp(x / width * 2 - 1, -1.0, 1.
 
 proc newSynth*(fps: int, seed = 2026'u32): Synth =
   Synth(fps: fps, maxVoices: 64, master: 0.8, seed: seed or 1, gain: 1, musicVolume: 1)
+
+proc chip*(s: Synth): Chip = s.chipMode
+
+proc `chip=`*(s: Synth, c: Chip) =
+  ## Sound like a classic chip from now on (notes already playing keep their sound).
+  s.chipMode = c
+  let ci = c.info
+  for stage in 0 .. 1:
+    for ch in 0 .. 1: s.hp[stage][ch] = if ci.highPass[stage] > 0: highPass(ci.highPass[stage]) else: OnePole()
+  s.lpk = if ci.lowPass > 0: 1 - exp(-2 * PI * ci.lowPass / SampleRate) else: 0
+  s.lpy = [0'f32, 0]
+  for ch in 0 .. 1: s.led[ch] = if ci.led > 0: lowPass2(ci.led) else: Biquad()
 
 proc reset*(s: Synth) =
   ## Back to the initial state (voices, randomness, limiter); keeps live output.
@@ -205,6 +247,26 @@ proc loudness(v: Voice): float32 =
   else:
     v.vol * v.level(v.pos) * 0.5  # already releasing: cheapest to steal
 
+proc filtered(v: var Voice, x: float32): float32 {.inline.} =
+  ## The voice's low-pass, if any: 2-pole state-variable filter (TPT form),
+  ## coefficients refreshed every 16 samples while the cutoff sweeps.
+  if v.cut <= 0: return x
+  if v.cutLeft > 0:
+    v.cut *= v.cutMul
+    dec v.cutLeft
+  if (v.fcount and 15) == 0:
+    let g = tan(PI * min(v.cut, 0.45 * SampleRate) / SampleRate)
+    v.fa1 = 1 / (1 + g * (g + 1 / v.res))
+    v.fa2 = g * v.fa1
+    v.fa3 = g * v.fa2
+  inc v.fcount
+  let v3 = x - v.ic2
+  let v1 = v.fa1 * v.ic1 + v.fa2 * v3
+  let v2 = v.ic2 + v.fa2 * v.ic1 + v.fa3 * v3
+  v.ic1 = 2 * v1 - v.ic1
+  v.ic2 = 2 * v2 - v.ic2
+  v2
+
 proc polyBlep(t, dt: float32): float32 {.inline.} =
   ## Band-limiting correction for the discontinuities of saw/square waves.
   if t < dt:
@@ -215,11 +277,66 @@ proc polyBlep(t, dt: float32): float32 {.inline.} =
     x * x + x + x + 1
   else: 0
 
+proc pulse(phase, duty, dt: float32): float32 {.inline.} =
+  (if phase < duty: 1'f32 else: -1'f32) + polyBlep(phase, dt) - polyBlep((phase + 1 - duty) mod 1, dt)
+
+proc shape(w: Waveform, t, duty: float32): float32 =
+  case w
+  of Sine: sin(t * 2 * PI)
+  of Triangle: 4 * abs(t - 0.5) - 1
+  of Saw: 2 * t - 1
+  else: (if t < duty: 1'f32 else: -1'f32)
+
+proc chipSample(v: var Voice, dt: float32): float32 =
+  ## One sample of a chip-mode voice (phase is advanced by the caller).
+  case v.cw
+  of cwNative: 0
+  of cwPulse: pulse(v.phase, v.duty, dt)
+  of cwPwm:
+    v.lfo += 1.3 / SampleRate
+    if v.lfo >= 1: v.lfo -= 1
+    pulse(v.phase, clamp(v.duty + 0.3 * sin(v.lfo * 2 * PI), 0.05, 0.95), dt)
+  of cwTable:
+    let steps = if v.chip == Chip.Paula: paulaSteps(v.fq) else: 32
+    quantize(shape(v.cwBase, stepStart(v.phase, steps), v.duty), v.cwBits)
+  of cwBuzzSaw: float32(pow(10.0, (float(int(v.phase * 32)) - 31) * 1.5 / 20)) * 2 - 1
+  of cwBuzzTri:
+    let i = int(v.phase * 64)
+    float32(pow(10.0, (float(if i < 32: i else: 63 - i) - 31) * 1.5 / 20)) * 2 - 1
+  of cwPoly:
+    let h = int(v.phase * 2)
+    if h != v.stepIdx:
+      v.stepIdx = h
+      lfsrNext(v.lfsr, 5)
+      v.held = if (v.lfsr and 1) == 1: 1 else: -1
+    v.held
+  of cwNoise, cwSample:
+    # our noise "frequency" is a brightness: clock the generator at twice it
+    v.nacc += 2 * v.f / SampleRate
+    var steps = 0
+    while v.nacc >= 1:
+      v.nacc -= 1
+      if steps < 32:
+        if v.cw == cwNoise: lfsrNext(v.lfsr, v.cwBits)
+        else: v.held = quantize(nextRand(v.rng), 8)
+        inc steps
+    if v.cw == cwNoise: (if (v.lfsr and 1) == 0: 0.5'f32 else: -0.5'f32) else: v.held * 0.5
+
 proc sample(v: var Voice): float32 {.inline.} =
   if v.glideLeft > 0:
     v.f *= v.fmul
     dec v.glideLeft
     if v.glideLeft == 0: v.f = v.f1
+  if v.chip != Chip.Modern and v.cw != cwNative:
+    if v.f != v.fqSrc:
+      v.fq = chipFreq(v.chip, v.f, v.cw in {cwTable, cwBuzzSaw, cwBuzzTri})
+      v.fqSrc = v.f
+    let dt = v.fq / SampleRate
+    result = v.chipSample(dt)
+    v.phase += dt
+    if v.phase >= 1: v.phase -= floor(v.phase)
+    if v.chip == Chip.SID: result = tanh(1.6 * result) / tanh(1.6'f32)  # the 6581's warm grit
+    return v.filtered(result)
   let dt = v.f / SampleRate
   case v.wave
   of Sine: result = sin(v.phase * 2 * PI)
@@ -246,24 +363,8 @@ proc sample(v: var Voice): float32 {.inline.} =
     result = a
   v.phase += dt
   if v.phase >= 1: v.phase -= 1
-  if v.cut > 0:
-    # 2-pole state-variable low-pass (TPT form), coefficients refreshed every
-    # 16 samples while the cutoff sweeps
-    if v.cutLeft > 0:
-      v.cut *= v.cutMul
-      dec v.cutLeft
-    if (v.fcount and 15) == 0:
-      let g = tan(PI * min(v.cut, 0.45 * SampleRate) / SampleRate)
-      v.fa1 = 1 / (1 + g * (g + 1 / v.res))
-      v.fa2 = g * v.fa1
-      v.fa3 = g * v.fa2
-    inc v.fcount
-    let v3 = result - v.ic2
-    let v1 = v.fa1 * v.ic1 + v.fa2 * v3
-    let v2 = v.ic2 + v.fa2 * v.ic1 + v.fa3 * v3
-    v.ic1 = 2 * v1 - v.ic1
-    v.ic2 = 2 * v2 - v.ic2
-    result = v2
+  if v.chip == Chip.Paula and v.wave == Pluck: result = quantize(result, 8)
+  result = v.filtered(result)
 
 proc slot(s: Synth): int =
   ## Index for a new voice: a free slot, a new one below the cap, or the
@@ -293,6 +394,65 @@ proc pan(p: float): (float32, float32) =
 
 proc delayOf(s: Synth, at: float): int = int(clamp(at, 0.0, 0.999) * SampleRate / s.fps.float)
 
+proc chipVoice(s: Synth, v: var Voice, w: Waveform) =
+  ## Picks the chip's equivalent of waveform `w`.
+  let duties = [0.125'f32, 0.25, 0.5, 0.75]
+  proc snapDuty(d: float32): float32 =
+    result = duties[0]
+    for x in duties:
+      if abs(x - d) < abs(result - d): result = x
+  v.lfsr = (v.rng and 0x7FFFFF) or 1
+  v.stepIdx = -1
+  let ci = v.chip.info
+  v.lvlStep = if ci.envRate > 0: int(SampleRate / ci.envRate) else: 1
+  v.cwBits = ci.noiseBits
+  template table(base: Waveform, bits: int) = (v.cw = cwTable; v.cwBase = base; v.cwBits = bits)
+  case v.chip
+  of Chip.Modern: v.cw = cwNative
+  of Chip.NES:
+    case w
+    of Square: (v.cw = cwPulse; v.duty = snapDuty(v.duty))
+    of Saw: (v.cw = cwPulse; v.duty = 0.25)
+    of Pluck: (v.cw = cwPulse; v.duty = 0.125)
+    of Triangle, Sine: table(Triangle, 4)
+    of Noise: v.cw = cwNoise
+  of Chip.GameBoy:
+    case w
+    of Square: (v.cw = cwPulse; v.duty = snapDuty(v.duty))
+    of Pluck: (v.cw = cwPulse; v.duty = 0.125)
+    of Saw, Triangle, Sine: table(w, 4)
+    of Noise: v.cw = cwNoise
+  of Chip.SID:
+    case w
+    of Square: v.cw = cwPwm
+    of Saw: v.cw = cwNative
+    of Pluck: (v.cw = cwPulse; v.duty = 0.25)  # no strings on a C64: a narrow pulse
+    of Triangle, Sine: table(Triangle, 8)      # the SID's triangle is a fine staircase
+    of Noise: v.cw = cwNoise
+  of Chip.YM2149:
+    case w
+    of Square, Sine, Pluck: (v.cw = cwPulse; v.duty = 0.5)
+    of Saw: v.cw = cwBuzzSaw
+    of Triangle: v.cw = cwBuzzTri
+    of Noise: v.cw = cwNoise
+  of Chip.Pokey:
+    case w
+    of Square, Sine, Triangle, Pluck: (v.cw = cwPulse; v.duty = 0.5)
+    of Saw: v.cw = cwPoly
+    of Noise: v.cw = cwNoise
+  of Chip.Paula:
+    case w
+    of Sine, Triangle, Saw, Square: table(w, 8)
+    of Pluck: v.cw = cwNative   # the string, quantized to 8 bits
+    of Noise: v.cw = cwSample
+
+proc chipLevel(v: var Voice): float32 {.inline.} =
+  ## The envelope in the chip's volume steps, updated at its envelope rate.
+  if v.pos >= v.lvlNext:
+    v.lvlHeld = quantizeLevel(v.chip, v.level(v.pos))
+    v.lvlNext = v.pos + v.lvlStep
+  v.lvlHeld
+
 proc spawn(s: Synth, freq, dur: float32, p: Patch, delay: int, glideTo: float32, merge: bool, bus = 0): VoiceId =
   s.used = true
   let target = if glideTo > 0: glideTo else: freq
@@ -307,7 +467,12 @@ proc spawn(s: Synth, freq, dur: float32, p: Patch, delay: int, glideTo: float32,
   let i = s.slot()
   if i < 0: return VoiceId(-1)
   inc s.gen
-  let (gl, gr) = pan(p.pan)
+  var panning = p.pan
+  let ci = s.chipMode.info
+  if ci.width < 1:  # Paula: channels are hard left or right
+    let left = panning < 0 or (panning == 0 and i mod 4 in {0, 3})
+    panning = if left: -ci.width else: ci.width
+  let (gl, gr) = pan(panning)
   var v = Voice(wave: p.wave, f: freq, f1: target, vol: p.vol, volTarget: p.vol, gl: gl, gr: gr, glTarget: gl,
                 grTarget: gr, delay: delay, hold: max(1, int(dur * SampleRate)), env: p.env, gen: s.gen,
                 alive: true, bus: bus, rng: (s.seed xor (uint32(s.gen) * 2654435761'u32)) or 1)
@@ -320,7 +485,11 @@ proc spawn(s: Synth, freq, dur: float32, p: Patch, delay: int, glideTo: float32,
     if p.cutoffEnd > 0 and p.cutoffEnd != p.cutoff:
       v.cutLeft = v.hold
       v.cutMul = pow(p.cutoffEnd / p.cutoff, 1 / float32(v.hold))
-  if p.wave == Pluck:
+  v.chip = s.chipMode
+  v.duty = p.duty
+  if v.chip != Chip.Modern:
+    s.chipVoice(v, p.wave)
+  if p.wave == Pluck and v.cw == cwNative:
     # the loop period is n - 0.5 (averaging the next sample) + d (all-pass)
     let per = SampleRate / max(freq, 20)
     let n = max(2, int(per + 0.4))
@@ -522,7 +691,8 @@ proc renderFrame*(s: Synth): lent seq[int16] =
       v.vol += (v.volTarget - v.vol) * 0.003   # ~7ms smoothing for setVolume/setPan
       v.gl += (v.glTarget - v.gl) * 0.003
       v.gr += (v.grTarget - v.gr) * 0.003
-      let x = v.sample() * v.level(v.pos) * v.vol
+      let lvl = if v.chip == Chip.Modern: v.level(v.pos) else: v.chipLevel()
+      let x = v.sample() * lvl * v.vol
       dst[][2 * i] += x * v.gl
       dst[][2 * i + 1] += x * v.gr
       inc v.pos
@@ -540,6 +710,19 @@ proc renderFrame*(s: Synth): lent seq[int16] =
       b.pos = (b.pos + 1) mod b.dl.len
       s.mix[2 * i] += l + a * b.wet
       s.mix[2 * i + 1] += r + c * b.wet
+  # the chip's output stage
+  template ci: untyped = chips[s.chipMode]
+  if s.chipMode != Chip.Modern:
+    for i in 0 ..< n:
+      for c in 0 .. 1:
+        var x = s.mix[2 * i + c]
+        for stage in 0 .. 1:
+          if ci.highPass[stage] > 0: x = s.hp[stage][c].run(x)
+        if s.lpk > 0:
+          s.lpy[c] += s.lpk * (x - s.lpy[c])
+          x = s.lpy[c]
+        if ci.led > 0: x = s.led[c].run(x)
+        s.mix[2 * i + c] = x
   # drop finished voices beyond the cap (the fading-out copies of stolen ones)
   while s.voices.len > s.maxVoices and not s.voices[^1].alive: s.voices.setLen(s.voices.len - 1)
   s.startedThisFrame.setLen(0)

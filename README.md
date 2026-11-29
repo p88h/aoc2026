@@ -123,6 +123,12 @@ and the framework does the rest:
   `@pan(x)`, `@vol(x)`. `addChannel(mml, loop, vol)` adds one channel, `musicVolume`, `stopMusic` and
   `stopTrack` control them; full reference in `vis/core/mml.nim`. The drums are also sound effects:
   `v.audio.kick()`, `snare()`, `hat()`.
+* **Chip modes.** `v.audio.chip = Chip.NES` (or `GameBoy`, `SID`, `YM2149`, `Pokey`, `Paula`) makes everything
+  sound like that sound chip: pitches snapped to its clock dividers, its waveforms (pulse duties, stepped
+  triangles, wave tables, YM buzzer tones, POKEY distortion, Amiga 8-bit loops), LFSR noise, volume in coarse
+  steps and its output filters. Profiles are tweakable through `chips[...]` (see `vis/core/chip.nim`);
+  `nimble vis 95` is a jukebox playing the same song through each, keys 1–7 switch live; in any
+  visualisation <kbd>C</kbd> cycles through them.
 * **ASCIIRay.** `v.term` is a text console over the scene (cell grid from the real glyph advance, box
   drawing and block characters drawn as shapes so they join up), with `put`/`write`/`writeln`/`box`/`map`;
   `TextBuffer` and `LogPanel` keep text across frames. `text(s, pos, size, color, anchor)` draws
@@ -133,7 +139,8 @@ Options: `nimble vis [N] [sample] [fast] [mute] [hidden] [frames=K] [shot=F.png]
 given; a failed or interrupted recording exits non-zero.
 
 Keys (not while recording): <kbd>Space</kbd> pause, <kbd>→</kbd> single step, <kbd>↑</kbd>/<kbd>↓</kbd>
-speed, <kbd>R</kbd> restart, <kbd>S</kbd> screenshot, <kbd>H</kbd> status bar. <kbd>Q</kbd>/<kbd>Esc</kbd> quit
+speed, <kbd>R</kbd> restart, <kbd>S</kbd> screenshot, <kbd>H</kbd> status bar, <kbd>C</kbd> next chip mode
+(shown in the status bar). <kbd>Q</kbd>/<kbd>Esc</kbd> quit
 (during a recording too – the file is then kept as `out/dayNN.partial.mp4`).
 
 Names worth knowing in visualisation code: a day's own types and enum values win over the framework's
@@ -144,7 +151,7 @@ Components
 ----------
 
 `import vislib` brings all of them (plus `common`, raylib and std/random). `vis/vis00.nim` uses most of them on
-the demo puzzle and is the best starting point; `nimble vis 91` … `94` run one demo per component group
+the demo puzzle and is the best starting point; `nimble vis 91` … `95` run one demo per component group
 (sources in `vis/demos/`).
 
 | module | what's in it |
@@ -158,7 +165,7 @@ the demo puzzle and is the best starting point; `nimble vis 91` … `94` run one
 | `graph` | `GraphView`: nodes/edges by key or index, `forceStep` layout, `dagLayers` + `layeredLayout`, `highlight` paths, `pick`, `tween` |
 | `scene3d` | `toRl`/`gridToRl` coordinate conventions, `CameraRig` (`orbitRig`, `followRig`, keyframed `pathRig`, `fitBounds`, opt-in mouse `interact`), `Lighting` (embedded GLSL, `studio` three-point setup), **`Voxels`** – instanced boxes with per-instance colour in one draw call (100k+ is fine), `view3D`, `drawPath`/`drawAxes`/`drawBounds`, `transparentPass` |
 | `asciiray` | the text console (`v.term`), `text`, `measure`, `TextBuffer`, `LogPanel` |
-| `audio` | the synthesizer (`v.audio`), drums, scales and `mapNote`/`scaleNote`/`panX` |
+| `audio` | the synthesizer (`v.audio`), drums, chip modes (`chip`), scales and `mapNote`/`scaleNote`/`panX` |
 | `mml` | `music(...)` / `addChannel(...)`: background music from MML strings |
 
 A typical step: pace the solution, draw, report.

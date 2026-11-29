@@ -64,6 +64,7 @@ proc init*(v: Vis): State =
   result.rig.fitBounds(Vector3(), hi, 1.05)
   result.light.studio(Vector3(), hi)
   # background music: Am - F - C - G, four bars, looping (see core/mml.nim)
+  v.audio.chip = Chip.SID
   v.audio.musicVolume = 0.6
   v.audio.music(
     "t100 @wave(saw) @lpf(220, 900, 1.5) v10 o2 l8 [a a >a< a f f >f< f c c >c< c g g >g< g]",

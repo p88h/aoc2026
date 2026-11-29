@@ -32,6 +32,7 @@
 ##                 note; `@lpf(300, 2000, 4)` adds resonance (Q); `@lpf(0)` off
 ## `@delay(t,fb)`  ping-pong echo for the whole channel: delay in seconds,
 ##                 feedback 0-0.95, optional third argument: wet level (0.35)
+## `@duty(25)`     pulse width of `square` in percent (chips use 12.5/25/50/75)
 ## `@pan(-0.5)`    stereo position -1..1
 ## `@vol(0.8)`     volume multiplier (on top of `v`)
 ## ==============  =============================================================
@@ -184,6 +185,10 @@ proc command(p: var Parser) =
     p.track.delay = a[0]
     p.track.feedback = a[1]
     p.track.wet = if a.len > 2: a[2] else: 0.35
+  of "duty":
+    let a = p.args
+    if a.len != 1: p.fail("@duty takes a pulse width in percent")
+    p.patch.duty = clamp(a[0] / 100, 0.01, 0.99)
   of "pan":
     let a = p.args
     if a.len != 1: p.fail("@pan takes one value")

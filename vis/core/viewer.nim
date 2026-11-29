@@ -18,7 +18,8 @@
 ## ring out.
 ##
 ## Preview keys (disabled while recording): Space pause, Right/N single step,
-## Up/Down speed x2 / /2, R restart, S screenshot, H toggle status bar.
+## Up/Down speed x2 / /2, R restart, S screenshot, H toggle status bar,
+## C next sound chip mode (see chip.nim).
 ## Q/Esc quit, also while recording (the file is then kept as `.partial.mp4`).
 
 import std/[os, strutils, random, monotimes, times, posix]
@@ -131,6 +132,7 @@ proc fitWindow(cfg: WindowCfg) =
 proc statusLine(v: Vis, paused: bool, speed: int, fpsShown: float, holdLeft: int): string =
   result = "day " & align($v.day, 2, '0') & "  frame " & $v.frame & "  t=" & formatFloat(v.time, ffDecimal, 1) & "s"
   result.add "  " & formatFloat(fpsShown, ffDecimal, 0) & " fps"
+  result.add "  sound: " & $v.audio.chip
   if speed != 1: result.add "  x" & $speed
   if paused: result.add "  PAUSED"
   if v.recording: result.add "  ● REC"
@@ -214,6 +216,7 @@ proc run*(e: VisEntry, opts: Options): bool {.discardable.} =
         if isKeyPressed(Up): speed = min(speed * 2, 64)
         if isKeyPressed(Down): speed = max(speed div 2, 1)
         if isKeyPressed(H): showStatus = not showStatus
+        if isKeyPressed(C): v.audio.chip = Chip((v.audio.chip.ord + 1) mod (Chip.high.ord + 1))
         if isKeyPressed(R): (restart(); paused = false; v.audio.clearLive())
         if isKeyPressed(S):
           createDir("out")
