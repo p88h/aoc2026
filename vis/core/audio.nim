@@ -11,6 +11,12 @@
 ## overwriting each other, long sounds aren't cut at the frame boundary, sounds
 ## can be placed inside the frame (`at`), panned, deduplicated, and a limiter
 ## keeps hundreds of simultaneous events from clipping.
+##
+## Music: `addTrack` schedules timed notes (see mml.nim for writing them as
+## MML strings), sample-accurately from inside `renderFrame`. Notes can be
+## low-pass filtered (with a per-note sweep), drums are synthesized (`kick`,
+## `snare`, `hat`, also usable as sound effects), and a track can play through
+## a bus with a ping-pong delay.
 
 import std/[math, deques]
 import raylib
@@ -27,6 +33,24 @@ type
     ## time (`dur`) and then releases (linearly).
     attack*, decay*, sustain*, release*: float32
   VoiceId* = distinct int    ## handle for sustained voices; -1 when a sound was dropped
+  Patch* = object
+    ## How a note sounds – everything but its pitch and length.
+    wave*: Waveform = Waveform.Triangle
+    env*: Env = Env(attack: 0.005, decay: 0.12, sustain: 0.7, release: 0.06)
+    vol*: float32 = 0.25
+    pan*: float32
+    cutoff*: float32      ## low-pass cutoff in Hz, 0 = unfiltered
+    cutoffEnd*: float32   ## when set, the cutoff slides here over the note's gate
+    res*: float32 = 0.707 ## filter resonance (Q); 0.707 is flat, ~5 is a strong peak
+  Drum* {.pure.} = enum Kick, Snare, Hat, OpenHat
+  TrackEvent* = object
+    ## One note (or drum hit) of a track; times in samples from the track start.
+    at*: int
+    freq*: float32
+    dur*: float32         ## gate in seconds
+    patch*: Patch
+    hit*: bool            ## a drum hit instead of a note
+    drum*: Drum
 
 const
   envBlip* = Env(attack: 0.002, decay: 0.06, sustain: 0.0, release: 0.02)    ## short percussive
@@ -50,8 +74,24 @@ type
     ks: seq[float32]         ## pluck delay line
     ksPos: int
     rho, apC, apX, apY: float32
+    cut, cutMul, res: float32  ## low-pass cutoff (0 = off), its per-sample sweep factor, Q
+    cutLeft, fcount: int
+    fa1, fa2, fa3, ic1, ic2: float32  ## state-variable filter coefficients and state
+    bus: int                 ## 0 = straight to the mix, else a bus index + 1
     gen: int
     alive: bool
+
+  Bus = object
+    buf: seq[float32]        ## this frame's input, stereo
+    dl, dr: seq[float32]     ## ping-pong delay lines
+    pos: int
+    feedback, wet: float32
+
+  Track = object
+    events: seq[TrackEvent]
+    length, idx, start, bus: int
+    loop, active: bool
+    vol: float32
 
   LiveOut = object
     stream: ref AudioStream
@@ -74,6 +114,10 @@ type
     peakHold: int
     delayLine: array[96, float32]  ## 1ms stereo look-ahead for the limiter
     delayPos: int
+    tracks: seq[Track]
+    buses: seq[Bus]
+    clock: int               ## samples rendered so far
+    musicVolume*: float32    ## volume of tracks (applies to notes starting after a change)
     live: LiveOut
 
 proc updateAudioStreamRaw(stream: AudioStream, data: pointer, frameCount: int32) {.importc: "UpdateAudioStream",
@@ -114,7 +158,7 @@ func panX*(x, width: float): float32 = float32(clamp(x / width * 2 - 1, -1.0, 1.
 # Voices
 
 proc newSynth*(fps: int, seed = 2026'u32): Synth =
-  Synth(fps: fps, maxVoices: 64, master: 0.8, seed: seed or 1, gain: 1)
+  Synth(fps: fps, maxVoices: 64, master: 0.8, seed: seed or 1, gain: 1, musicVolume: 1)
 
 proc reset*(s: Synth) =
   ## Back to the initial state (voices, randomness, limiter); keeps live output.
@@ -127,6 +171,9 @@ proc reset*(s: Synth) =
   s.peakHold = 0
   s.gain = 1
   for x in s.delayLine.mitems: x = 0
+  s.tracks.setLen(0)
+  s.buses.setLen(0)
+  s.clock = 0
   s.live.fifo.clear()
 
 proc nextRand(s: var uint32): float32 {.inline.} =
@@ -199,6 +246,24 @@ proc sample(v: var Voice): float32 {.inline.} =
     result = a
   v.phase += dt
   if v.phase >= 1: v.phase -= 1
+  if v.cut > 0:
+    # 2-pole state-variable low-pass (TPT form), coefficients refreshed every
+    # 16 samples while the cutoff sweeps
+    if v.cutLeft > 0:
+      v.cut *= v.cutMul
+      dec v.cutLeft
+    if (v.fcount and 15) == 0:
+      let g = tan(PI * min(v.cut, 0.45 * SampleRate) / SampleRate)
+      v.fa1 = 1 / (1 + g * (g + 1 / v.res))
+      v.fa2 = g * v.fa1
+      v.fa3 = g * v.fa2
+    inc v.fcount
+    let v3 = result - v.ic2
+    let v1 = v.fa1 * v.ic1 + v.fa2 * v3
+    let v2 = v.ic2 + v.fa2 * v.ic1 + v.fa3 * v3
+    v.ic1 = 2 * v1 - v.ic1
+    v.ic2 = 2 * v2 - v.ic2
+    result = v2
 
 proc slot(s: Synth): int =
   ## Index for a new voice: a free slot, a new one below the cap, or the
@@ -226,33 +291,40 @@ proc pan(p: float): (float32, float32) =
   let q = clamp(p, -1.0, 1.0)
   (float32(cos((q + 1) * PI / 4)), float32(sin((q + 1) * PI / 4)))
 
-proc spawn(s: Synth, freq: float32, dur, vol: float32, wave: Waveform, panning: float, env: Env, at: float,
-           glideTo: float32, merge: bool): VoiceId =
+proc delayOf(s: Synth, at: float): int = int(clamp(at, 0.0, 0.999) * SampleRate / s.fps.float)
+
+proc spawn(s: Synth, freq, dur: float32, p: Patch, delay: int, glideTo: float32, merge: bool, bus = 0): VoiceId =
   s.used = true
-  let delay = int(clamp(at, 0.0, 0.999) * SampleRate / s.fps.float)
   let target = if glideTo > 0: glideTo else: freq
   if merge:
     for i in s.startedThisFrame:
       let v = addr s.voices[i]
-      if v.alive and v.hold != high(int) and v.wave == wave and abs(v.f1 - target) < 0.5 and abs(v.delay - delay) < 64:
-        v.vol = min(v.vol + vol * 0.25, vol * 2)  # louder, not another voice
+      if v.alive and v.hold != high(int) and v.wave == p.wave and abs(v.f1 - target) < 0.5 and
+          abs(v.delay - delay) < 64 and v.bus == bus:
+        v.vol = min(v.vol + p.vol * 0.25, p.vol * 2)  # louder, not another voice
         v.volTarget = v.vol
         return VoiceId(v.gen shl 16 or i)
   let i = s.slot()
   if i < 0: return VoiceId(-1)
   inc s.gen
-  let (gl, gr) = pan(panning)
-  var v = Voice(wave: wave, f: freq, f1: target, vol: vol, volTarget: vol, gl: gl, gr: gr, glTarget: gl, grTarget: gr,
-                delay: delay, hold: max(1, int(dur * SampleRate)), env: env, gen: s.gen, alive: true,
-                rng: (s.seed xor (uint32(s.gen) * 2654435761'u32)) or 1)
+  let (gl, gr) = pan(p.pan)
+  var v = Voice(wave: p.wave, f: freq, f1: target, vol: p.vol, volTarget: p.vol, gl: gl, gr: gr, glTarget: gl,
+                grTarget: gr, delay: delay, hold: max(1, int(dur * SampleRate)), env: p.env, gen: s.gen,
+                alive: true, bus: bus, rng: (s.seed xor (uint32(s.gen) * 2654435761'u32)) or 1)
   if glideTo > 0 and glideTo != freq:
     v.glideLeft = v.hold
     v.fmul = pow(glideTo / freq, 1 / float32(v.hold))  # exponential: even in pitch
-  if wave == Pluck:
+  if p.cutoff > 0:
+    v.cut = p.cutoff
+    v.res = max(p.res, 0.1)
+    if p.cutoffEnd > 0 and p.cutoffEnd != p.cutoff:
+      v.cutLeft = v.hold
+      v.cutMul = pow(p.cutoffEnd / p.cutoff, 1 / float32(v.hold))
+  if p.wave == Pluck:
     # the loop period is n - 0.5 (averaging the next sample) + d (all-pass)
-    let p = SampleRate / max(freq, 20)
-    let n = max(2, int(p + 0.4))
-    let d = p + 0.5 - float32(n)                 # in (0.1, 1.1]: keeps the all-pass well-behaved
+    let per = SampleRate / max(freq, 20)
+    let n = max(2, int(per + 0.4))
+    let d = per + 0.5 - float32(n)               # in (0.1, 1.1]: keeps the all-pass well-behaved
     v.apC = (1 - d) / (1 + d)
     v.rho = pow(0.001'f32, 1 / (max(dur, 0.05) * freq))  # -60dB after `dur` seconds at any pitch
     v.ks = newSeq[float32](n)
@@ -267,7 +339,7 @@ proc tone*(s: Synth, freq: float32, dur = 0.12, vol = 0.25, wave = Sine, pan = 0
   ## start inside the current frame – spread many events of one frame with
   ## `at = i / n` to get a rhythm instead of a chord. `glideTo` slides the pitch
   ## over the note. Identical tones started in the same frame are merged.
-  s.spawn(freq, dur, vol, wave, pan, env, at, glideTo, merge = true)
+  s.spawn(freq, dur, Patch(wave: wave, env: env, vol: vol, pan: pan), s.delayOf(at), glideTo, merge = true)
 
 proc note*(s: Synth, midi: int, dur = 0.12, vol = 0.25, wave = Sine, pan = 0.0, env = envSoft, at = 0.0,
            glideTo = 0): VoiceId {.discardable.} =
@@ -277,8 +349,9 @@ proc note*(s: Synth, midi: int, dur = 0.12, vol = 0.25, wave = Sine, pan = 0.0, 
 proc pluck*(s: Synth, midi: int, vol = 0.3, pan = 0.0, at = 0.0, decay = 0.8) =
   ## Plucked-string note fading out over `decay` seconds; nice for discrete
   ## events (cells visited, items found).
-  discard s.spawn(midiFreq(midi.float), decay, vol, Pluck, pan,
-                  Env(attack: 0, decay: 0, sustain: 1, release: 0.02), at, 0, true)
+  discard s.spawn(midiFreq(midi.float), decay,
+                  Patch(wave: Pluck, env: Env(attack: 0, decay: 0, sustain: 1, release: 0.02), vol: vol, pan: pan),
+                  s.delayOf(at), 0, true)
 
 proc click*(s: Synth, freq = 3000'f32, vol = 0.15, pan = 0.0, at = 0.0) =
   ## Very short percussive tick (`freq` colours it).
@@ -294,7 +367,7 @@ proc chord*(s: Synth, notes: openArray[int], dur = 0.4, vol = 0.15, wave = Trian
 proc start*(s: Synth, freq: float32, vol = 0.15, wave = Sine, pan = 0.0, env = envPad): VoiceId =
   ## Sustained voice that sounds until `stop`; retune it with `setFreq`, move
   ## it with `setVolume`/`setPan` (all smoothed). Never stolen.
-  result = s.spawn(freq, 1, vol, wave, pan, env, 0, 0, merge = false)
+  result = s.spawn(freq, 1, Patch(wave: wave, env: env, vol: vol, pan: pan), 0, 0, merge = false)
   if result.int >= 0: s.voices[result.int and 0xFFFF].hold = high(int)
 
 proc voiceOf(s: Synth, id: VoiceId): ptr Voice =
@@ -335,6 +408,79 @@ proc busy*(s: Synth): bool =
   for v in s.voices:
     if v.alive: return true
 
+# ---------------------------------------------------------------------------
+# Drums (synthesized), usable as sound effects too
+
+proc drum(s: Synth, kind: Drum, vol: float32, pan: float32, delay: int, bus = 0) =
+  template hit(f, d: float32, w: Waveform, e: Env, amp: float32, glide = 0'f32) =
+    discard s.spawn(f, d, Patch(wave: w, env: e, vol: amp, pan: pan), delay, glide, false, bus)
+  case kind
+  of Kick:   # a sine dropping from 160 to 50 Hz, plus a click for the attack
+    hit(160, 0.07, Sine, Env(attack: 0.001, decay: 0.3, sustain: 0, release: 0.22), vol * 1.6, 50)
+    hit(5000, 0.004, Noise, Env(attack: 0.0005, decay: 0.004, sustain: 0, release: 0.003), vol * 0.5)
+  of Snare:  # noise burst over a short falling tone
+    hit(6500, 0.03, Noise, Env(attack: 0.0005, decay: 0.16, sustain: 0, release: 0.12), vol * 0.9)
+    hit(200, 0.05, Triangle, Env(attack: 0.001, decay: 0.08, sustain: 0, release: 0.05), vol * 0.7, 150)
+  of Hat:
+    hit(16000, 0.01, Noise, Env(attack: 0.0005, decay: 0.04, sustain: 0, release: 0.02), vol * 0.45)
+  of OpenHat:
+    hit(14000, 0.1, Noise, Env(attack: 0.001, decay: 0.3, sustain: 0, release: 0.12), vol * 0.35)
+
+proc kick*(s: Synth, vol = 0.5, pan = 0.0, at = 0.0) = s.drum(Drum.Kick, vol, pan, s.delayOf(at))
+proc snare*(s: Synth, vol = 0.5, pan = 0.0, at = 0.0) = s.drum(Drum.Snare, vol, pan, s.delayOf(at))
+proc hat*(s: Synth, vol = 0.5, pan = 0.0, at = 0.0, open = false) =
+  s.drum(if open: Drum.OpenHat else: Drum.Hat, vol, pan, s.delayOf(at))
+
+# ---------------------------------------------------------------------------
+# Music: tracks of timed notes, buses with a ping-pong delay
+
+proc addBus*(s: Synth, delay: float, feedback: float32, wet = 0.35'f32): int =
+  ## A bus with a ping-pong delay of `delay` seconds per side; returns its id
+  ## for `addTrack`.
+  let n = max(1, int(delay * SampleRate))
+  s.buses.add Bus(dl: newSeq[float32](n), dr: newSeq[float32](n), feedback: clamp(feedback, 0, 0.95), wet: wet)
+  s.buses.len
+
+proc addTrack*(s: Synth, events: seq[TrackEvent], length: int, loop = true, vol = 1.0, bus = 0): int =
+  ## Schedules `events` (sorted by `at`) to start with the next rendered frame,
+  ## repeating every `length` samples when `loop` is set. Returns the track id.
+  ## Tracks added in the same frame stay in sync.
+  s.tracks.add Track(events: events, length: length, loop: loop and length > 0, vol: vol, bus: bus,
+                     start: s.clock, active: events.len > 0)
+  s.tracks.high
+
+proc stopTrack*(s: Synth, id: int) =
+  ## Stops scheduling a track (notes already playing ring out).
+  if id in 0 ..< s.tracks.len: s.tracks[id].active = false
+
+proc stopMusic*(s: Synth) =
+  for t in s.tracks.mitems: t.active = false
+
+proc playing*(s: Synth): bool =
+  ## Whether any track is still scheduling notes.
+  for t in s.tracks:
+    if t.active: return true
+
+proc schedule(s: Synth, n: int) =
+  ## Starts the track events falling into the next `n` samples.
+  for t in s.tracks.mitems:
+    while t.active:
+      if t.idx >= t.events.len:
+        if t.loop: (t.start += t.length; t.idx = 0)
+        else: (t.active = false; break)
+      let e = t.events[t.idx]
+      let at = t.start + e.at
+      if at >= s.clock + n: break
+      let delay = max(0, at - s.clock)
+      let vol = e.patch.vol * t.vol * s.musicVolume
+      if e.hit:
+        s.drum(e.drum, vol, e.patch.pan, delay, t.bus)
+      else:
+        var p = e.patch
+        p.vol = vol
+        discard s.spawn(e.freq, e.dur, p, delay, 0, false, t.bus)
+      inc t.idx
+
 # 2025 sampler compatibility ---------------------------------------------------
 
 proc clicks*(s: Synth, pos, amt: int) =
@@ -358,10 +504,16 @@ proc renderFrame*(s: Synth): lent seq[int16] =
   ## Sample counts are exact per frame number, so fps not dividing 48000 can't drift.
   let n = (s.frameNo + 1) * SampleRate div s.fps - s.frameNo * SampleRate div s.fps
   inc s.frameNo
+  s.schedule(n)
+  s.clock += n
   s.mix.setLen(n * 2)
   for x in s.mix.mitems: x = 0
+  for b in s.buses.mitems:
+    b.buf.setLen(n * 2)
+    for x in b.buf.mitems: x = 0
   for v in s.voices.mitems:
     if not v.alive: continue
+    let dst = if v.bus == 0: addr s.mix else: addr s.buses[v.bus - 1].buf
     var i = 0
     if v.delay > 0:
       i = min(v.delay, n)
@@ -371,11 +523,23 @@ proc renderFrame*(s: Synth): lent seq[int16] =
       v.gl += (v.glTarget - v.gl) * 0.003
       v.gr += (v.grTarget - v.gr) * 0.003
       let x = v.sample() * v.level(v.pos) * v.vol
-      s.mix[2 * i] += x * v.gl
-      s.mix[2 * i + 1] += x * v.gr
+      dst[][2 * i] += x * v.gl
+      dst[][2 * i + 1] += x * v.gr
       inc v.pos
       inc i
       if v.finished: (v.alive = false; break)
+  # buses: ping-pong delay (mono in, echoes alternate left / right), then into the mix
+  for b in s.buses.mitems:
+    for i in 0 ..< n:
+      let l = b.buf[2 * i]
+      let r = b.buf[2 * i + 1]
+      let a = b.dl[b.pos]
+      let c = b.dr[b.pos]
+      b.dl[b.pos] = (l + r) * 0.5 + c * b.feedback
+      b.dr[b.pos] = a
+      b.pos = (b.pos + 1) mod b.dl.len
+      s.mix[2 * i] += l + a * b.wet
+      s.mix[2 * i + 1] += r + c * b.wet
   # drop finished voices beyond the cap (the fading-out copies of stolen ones)
   while s.voices.len > s.maxVoices and not s.voices[^1].alive: s.voices.setLen(s.voices.len - 1)
   s.startedThisFrame.setLen(0)

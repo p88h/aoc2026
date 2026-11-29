@@ -108,6 +108,21 @@ and the framework does the rest:
   placement inside the frame (`at`), plus `scaleNote`/`mapNote` to map any counter onto a musical scale.
   Any number of sounds can be triggered per frame; identical ones are merged and a limiter prevents
   clipping. It plays live and ends up in recordings.
+* **Music.** MML strings for background tracks, one per channel, played sample-accurately by the same mixer
+  (so they're in recordings and pause with the visualisation):
+
+  ```nim
+  v.audio.music(
+    "t124 @wave(saw) @lpf(300, 1800) o2 l8 [c c >c< c f f >f< f]4",   # bass, filter sweeping open per note
+    "t124 @wave(tri) @delay(0.3, 0.4) o4 l16 [c e g b >c< b g e]8",   # arpeggio with a ping-pong echo
+    "t124 l8 [k h s h k k s h]4")                                      # kick / hat / snare
+  ```
+
+  Notes `a`–`g` (`+`/`-`, lengths, dots, `&`/`^` ties), `r`, `n60`, drums `k s h x`, `o > < l t v q`, nested
+  `[...]N` loops, and `@wave(...)`, `@env(a,d,s,r)`, `@lpf(cutoff[, sweepTo[, q]])`, `@delay(t, fb[, wet])`,
+  `@pan(x)`, `@vol(x)`. `addChannel(mml, loop, vol)` adds one channel, `musicVolume`, `stopMusic` and
+  `stopTrack` control them; full reference in `vis/core/mml.nim`. The drums are also sound effects:
+  `v.audio.kick()`, `snare()`, `hat()`.
 * **ASCIIRay.** `v.term` is a text console over the scene (cell grid from the real glyph advance, box
   drawing and block characters drawn as shapes so they join up), with `put`/`write`/`writeln`/`box`/`map`;
   `TextBuffer` and `LogPanel` keep text across frames. `text(s, pos, size, color, anchor)` draws
@@ -143,7 +158,8 @@ the demo puzzle and is the best starting point; `nimble vis 91` … `94` run one
 | `graph` | `GraphView`: nodes/edges by key or index, `forceStep` layout, `dagLayers` + `layeredLayout`, `highlight` paths, `pick`, `tween` |
 | `scene3d` | `toRl`/`gridToRl` coordinate conventions, `CameraRig` (`orbitRig`, `followRig`, keyframed `pathRig`, `fitBounds`, opt-in mouse `interact`), `Lighting` (embedded GLSL, `studio` three-point setup), **`Voxels`** – instanced boxes with per-instance colour in one draw call (100k+ is fine), `view3D`, `drawPath`/`drawAxes`/`drawBounds`, `transparentPass` |
 | `asciiray` | the text console (`v.term`), `text`, `measure`, `TextBuffer`, `LogPanel` |
-| `audio` | the synthesizer (`v.audio`), scales and `mapNote`/`scaleNote`/`panX` |
+| `audio` | the synthesizer (`v.audio`), drums, scales and `mapNote`/`scaleNote`/`panX` |
+| `mml` | `music(...)` / `addChannel(...)`: background music from MML strings |
 
 A typical step: pace the solution, draw, report.
 

@@ -63,6 +63,12 @@ proc init*(v: Vis): State =
   result.rig = orbitRig(hi / 2, 0, 0, period = v.seconds(20))
   result.rig.fitBounds(Vector3(), hi, 1.05)
   result.light.studio(Vector3(), hi)
+  # background music: Am - F - C - G, four bars, looping (see core/mml.nim)
+  v.audio.musicVolume = 0.6
+  v.audio.music(
+    "t100 @wave(saw) @lpf(220, 900, 1.5) v10 o2 l8 [a a >a< a f f >f< f c c >c< c g g >g< g]",
+    "t100 @wave(tri) @delay(0.45, 0.35) v6 o4 l16 [a >c e c<]4 [f a >c< a]4 [e g >c< g]4 [d g b g]4",
+    "t100 v8 l8 [k h h h s h h h]4")
 
 proc cellColor(s: State, p: Pos): Color = viridis(s.dist[p] / s.maxDist)
 
@@ -121,7 +127,9 @@ proc voxels(s: State, v: Vis, f: int) =
   let grow = window(f, 0, v.seconds(2.5), easeOutCubic)
   if f == 0: s.drone = v.audio.start(midiFreq(36), 0.12, Triangle)
   if grow < 1: v.audio.setFreq(s.drone, midiFreq(36 + 12 * grow), glideFrames = 2)
-  if f == s.tl.scenes[^1].frames - v.seconds(1.5): v.audio.stop(s.drone)
+  if f == s.tl.scenes[^1].frames - v.seconds(1.5):
+    v.audio.stop(s.drone)
+    v.audio.stopMusic()
   let onBest = s.best.toHashSet
   s.vox.clear()
   for p, x in s.dist:
