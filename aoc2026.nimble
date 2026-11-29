@@ -19,7 +19,7 @@ requires "nim >= 2.4.2", "naylib"
 import std/strutils  # not std/os: its commandLineParams would shadow nimble's
 
 const words = ["all", "bench", "md", "debug", "rec", "live", "fast", "sample", "mute", "hidden", "wait", "paste",
-               "novis", "force"]
+               "novis", "force", "algo"]
 
 proc args(): seq[string] =
   ## Task arguments (nimble prepends its own --flags). `day05` / `vis05` count
@@ -75,9 +75,19 @@ task bench, "Benchmark: nimble bench [N...|all] [md]":
   let a = args()
   run "nim c -d:danger" & only(a) & " -o:out/aoc2026 -r src/aoc2026.nim bench" & passing(a)
 
-task test, "Run the sample tests in src/dayNN.nim: nimble test [N...]":
+task test, "Run the sample tests in src/dayNN.nim: nimble test [N...] [algo]  (algo: the toolbelt's tests)":
   var days: seq[string]
-  for x in args():
+  let a = args()
+  if "algo" in a:
+    var failed = false
+    for f in listFiles("src/algo"):
+      if not f.endsWith(".nim"): continue
+      let m = f.split('/')[^1][0 ..< ^4]
+      try: exec "nim c -r --hints:off -d:release --nimcache:nimcache/algo_" & m & " -o:out/test_" & m & " " & f
+      except OSError: failed = true
+    if failed: quit 1
+    return
+  for x in a:
     if x.allCharsInSet(Digits): days.add align(x, 2, '0')
   if days.len == 0:
     for f in listFiles("src"):
@@ -89,11 +99,11 @@ task test, "Run the sample tests in src/dayNN.nim: nimble test [N...]":
     except OSError: failed = true
   if failed: quit 1
 
-task vis, "Visualise: nimble vis [N] [sample] [fast] [mute] [hidden] [speed=K] [frames=K] [shot=F] [rec [live] [out=F]]":
+task vis, "Visualise: nimble vis [N] [sample] [fast] [mute] [hidden] [speed=K] [frames=K] [shot=F] [look=NAME] [screen=NAME] [rec [live] [out=F]]":
   let a = args()
   run "nim c -d:release" & only(a, "vis", "vis") & " -o:out/vis -r vis/vis.nim" & passing(a)
 
-task rec, "Record a visualisation to out/dayNN.mp4: nimble rec N [live] [hidden] [sample] [out=F]":
+task rec, "Record a visualisation to out/dayNN.mp4: nimble rec N [live] [hidden] [sample] [look=NAME] [screen=NAME] [out=F]":
   let a = args()
   run "nim c -d:release" & only(a, "vis", "vis") & " -o:out/vis -r vis/vis.nim rec" & passing(a)
 

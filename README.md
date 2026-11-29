@@ -42,11 +42,11 @@ All tasks
 |---|---|
 | `nimble new N [wait] [paste] [novis] [force]` | scaffold day N |
 | `nimble part2 N [paste]` | add the part 2 test (and record the accepted part 1 answer when fetched) |
-| `nimble test [N...]` | the sample tests at the bottom of src/dayNN.nim (all days by default) |
+| `nimble test [N...] [algo]` | the sample tests at the bottom of src/dayNN.nim (all days by default); `algo`: the toolbelt's tests |
 | `nimble day [N...\|all] [debug]` | run solutions (latest day by default) |
 | `nimble bench [N...\|all] [md]` | adaptive benchmark; `md` prints a table for BENCHMARKS.md |
 | `nimble vis [N] [options]` | run a visualisation, see below |
-| `nimble rec N [live] [hidden] [sample] [out=F]` | record a visualisation |
+| `nimble rec N [live] [hidden] [sample] [look=NAME] [screen=NAME] [out=F]` | record a visualisation |
 | `nimble answers [N...\|all]` | record accepted answers |
 | `nimble fetch N` | download an input |
 
@@ -66,14 +66,54 @@ proc part2*(d: Data): auto
 ```
 
 Both parts run in order on the same parsed value, so part 1 may cache work for part 2. `import common`
-brings the usual std modules plus `lines`, `blocks`, `ints`, `Pos`/`Dirs4`/`Dirs8` and a `Grid[T]` that
-the visualisation components understand as well. `import par` gives `shards(n, data, fn)`, a fork-join
+brings the usual std modules plus `lines`, `blocks`, `ints`, `Pos`/`Dirs4`/`Dirs8`, a `Grid[T]` that
+the visualisation components understand as well, and the algorithm toolbelt (below). `import par` gives `shards(n, data, fn)`, a fork-join
 thread pool for the expensive days (`-d:single` turns it off).
 
 **Visualisation-friendly solutions.** Rather than copying the algorithm into the visualisation (several
 bugs in earlier years came from such copies), export its steps: an iterator, or a state object with a
 `step` proc. `src/day00.nim` (the demo puzzle) shows the pattern: `bfs` is an exported iterator used both
 by `part1` and by `vis/vis00.nim`.
+
+Algorithm toolbelt
+==================
+
+`src/algo/` holds the contest-tuned algorithms worth having ready (CLRS, filtered for what AoC actually
+asks), re-exported by `common`. Overview in `src/algo.nim`; each module documents itself and has its
+tests at the bottom (`nimble test algo` runs them all).
+
+| area | modules and highlights |
+|---|---|
+| shortest paths | `graph`: `bfs`, `dijkstra` on a bucket queue (Dial; `dijkstraHeap` for huge costs), `astar`, search trees and paths, `pairwiseDistances`; `structure`: `floydWarshall`, `bellmanFord` (+ negative cycle) |
+| graph structure | `structure`: `topoLayers`, `countPaths` (DAG), `scc`, `bridges`, `eulerPath`, `kruskal`/`mst`, `maxClique`, `longestPath`, `compressMaze` (junction graph) |
+| flows | `flow`: Edmonds–Karp `augmentingPaths`/`maxFlow` (with a `limit`), `cutEdges`, `bipartiteMatching`, `minVertexCover` |
+| structures | `dsu` union-find, `queues` (`BucketQueue`, `PrioQueue`, O(1)-clear `Stamps`), `bits` bit sets, `trees` (`Fenwick`, `SegTree`), `rbtree` (ordered map with `kth`/`rank`/`lowerBound`; interval tree with `overlapping`) |
+| ranges & order | `intervals` (merge, subtract, `remap` ranges through piecewise shifts), `search` (binary search on answers, galloping, ternary), `sorting` (`radixSort`, `compress`, `nthSmallest`/`median` selection) |
+| repetition | `cycles` (`stateAt` jumps to step 10⁹ once a state repeats, Brent's `findCycle`), `numbers.extrapolate` (polynomial through samples) |
+| DP & greedy | `dp`: `{.memo.}` pragma for recursive functions, `lcs`, `editDistance`, `lis`, `knapsack`, `heldKarp` (TSP); `greedy`: `activitySelection`, `huffman` codes, 2-approximate `vertexCoverApprox` and `tspApprox`, `setCover` |
+| enumeration | `combinat`: `permutations` (Heap's), `combinations`, `subsets`, `fisherYates` |
+| maths | `numbers` (`egcd`, `powMod`/`invMod`, `crt` for any moduli, `Affine` maps, primes, divisors), `linalg` (`solve`, exact `rref`, `solve2`, `minIntSolution` for press-the-buttons puzzles), `lp` (`simplex`), `fft` (`convolve`, `spectrum`) |
+| geometry & grids | `geometry` (shoelace + Pick's theorem, point in polygon, segments, `convexHull`, `Pos3`, grid rotations), `gridtools` (`regions` with area/perimeter/sides, `prefixSums`, `bordered`), `strings` (KMP, Z, `period`, matching `automaton`) |
+
+**Graph searches work on anything** that defines `iterator adj(g, s): S` (or `edges(g, s): (S, int)`
+for costs) – the states can be ints, positions or any hashable value:
+
+```nim
+type Reindeer = object
+  m: Maze
+func len(r: Reindeer): int = r.m.w * r.m.h * 4           # int states → flat arrays, no hashing
+iterator edges(r: Reindeer, s: int): (int, int) =         # s = cell * 4 + direction
+  ...
+for (s, d, parent) in dijkstra(r, start):                # settled nearest-first; `break` at the goal
+  if s shr 2 == goalCell: return d
+```
+
+`Maze` (char grid with walls), `CostGrid` (enter-cost grid) and the CSR `Graph` (built from edge lists or
+from names with `GraphBuilder`) implement the protocol already. Searches and step-wise algorithms
+(`kruskal`, `hullSteps`, `topoLayers`, `augmentingPaths`) are iterators, so visualisations can replay them
+exactly; `nimble vis 97` shows them off – *Introduction to Algorithms* as an advent calendar of 24 chapters
+(sorting races, Strassen, red-black and B-trees, flows, simplex, FFT, KMP, approximations …), loaded from
+tape on a Commodore 64, with a lo-fi synth soundtrack arranged per day (`vis/demos/clrs/soundtrack.nim`).
 
 Benchmarking
 ============
@@ -103,7 +143,7 @@ and the framework does the rest:
   including in recordings (which then run up to a second longer if sounds are still ringing).
 * **Recording** pipes frames to ffmpeg (H.264, CRF 18, yuv420p) and muxes in the audio track, which is
   rendered frame by frame alongside the video so the two can't drift.
-* **Sound.** `v.audio` is a small synthesizer: `note`, `tone`, `pluck`, `click`, `sweep`, `chord`, sustained
+* **Sound.** `v.audio` is a small synthesizer: `note`, `tone`, `pluck`, `click`, `thock` (a keyboard key – unpitched, sits well under music), `sweep`, `chord`, sustained
   `start`/`setFreq`/`stop` voices, ADSR envelopes, several waveforms (incl. a plucked string), stereo pan,
   placement inside the frame (`at`), plus `scaleNote`/`mapNote` to map any counter onto a musical scale.
   Any number of sounds can be triggered per frame; identical ones are merged and a limiter prevents
@@ -129,18 +169,35 @@ and the framework does the rest:
   steps and its output filters. Profiles are tweakable through `chips[...]` (see `vis/core/chip.nim`);
   `nimble vis 95` is a jukebox playing the same song through each, keys 1–7 switch live; in any
   visualisation <kbd>C</kbd> cycles through them.
+* **Looks and screens.** A post-processing pass over the finished frame (shown, recorded and screenshotted
+  alike), two independent settings:
+  * the *look* – `WindowCfg(look: Look.C64)`, `look=c64`, <kbd>V</kbd> to cycle: `Pixel`, and palette looks
+    with ordered dithering between the two nearest colours (flat areas stay solid, gradients and shading
+    dither): `GameBoy` (4 greens by brightness, LCD grid), `C64`, `CGA`, `EGA`, `NES`, `Pico8`, `AtariST`
+    (512 colours), `Amiga` (4096). Blocks take the dominant colour of their area, so thin lines don't alias.
+  * the *screen* – `WindowCfg(screen: Screen.CRT)`, `screen=crt`, <kbd>T</kbd> to cycle: `CRT` is soft
+    (gentle bulge, faint scanlines, glow in the look's colours), `TV` the full 80s set (strong scanlines,
+    aperture grille, fringes, noise).
+
+  Under a pixel look, text, the console and the hud widgets switch to the Unscii 8×8 pixel font (public
+  domain, embedded) at the look's resolution: one font pixel = one look pixel, sizes round to integer
+  multiples. They draw into a UI layer composited after dithering, in palette colours, so they stay crisp –
+  and bigger: `measure`, `lineSize` and the console's `cols`/`rows` report the pixel sizes, so layouts
+  computed from them adapt (`nimble vis 96` is a gallery built that way). Wrap custom UI in `overlay:` to
+  put it in the same layer, and use `uiPx()` for line widths – features thinner than a look pixel vanish.
+  Presets are tweakable through `looks[...]` and `screens[...]` (see `vis/core/look.nim`).
 * **ASCIIRay.** `v.term` is a text console over the scene (cell grid from the real glyph advance, box
   drawing and block characters drawn as shapes so they join up), with `put`/`write`/`writeln`/`box`/`map`;
   `TextBuffer` and `LogPanel` keep text across frames. `text(s, pos, size, color, anchor)` draws
   free-positioned text in any size.
 
-Options: `nimble vis [N] [sample] [fast] [mute] [hidden] [frames=K] [shot=F.png] [speed=K]`,
-`nimble rec N [live] [hidden] [sample] [out=F.mp4]`. Recording runs as fast as possible unless `live` is
-given; a failed or interrupted recording exits non-zero.
+Options: `nimble vis [N] [sample] [fast] [mute] [hidden] [frames=K] [shot=F.png] [speed=K] [look=NAME]
+[screen=NAME]`, `nimble rec N [live] [hidden] [sample] [look=NAME] [screen=NAME] [out=F.mp4]`. Recording
+runs as fast as possible unless `live` is given; a failed or interrupted recording exits non-zero.
 
 Keys (not while recording): <kbd>Space</kbd> pause, <kbd>→</kbd> single step, <kbd>↑</kbd>/<kbd>↓</kbd>
-speed, <kbd>R</kbd> restart, <kbd>S</kbd> screenshot, <kbd>H</kbd> status bar, <kbd>C</kbd> next chip mode
-(shown in the status bar). <kbd>Q</kbd>/<kbd>Esc</kbd> quit
+speed, <kbd>R</kbd> restart, <kbd>S</kbd> screenshot, <kbd>H</kbd> status bar, <kbd>C</kbd> next chip mode,
+<kbd>V</kbd> next look, <kbd>T</kbd> next screen (all shown in the status bar). <kbd>Q</kbd>/<kbd>Esc</kbd> quit
 (during a recording too – the file is then kept as `out/dayNN.partial.mp4`).
 
 Names worth knowing in visualisation code: a day's own types and enum values win over the framework's
@@ -151,7 +208,7 @@ Components
 ----------
 
 `import vislib` brings all of them (plus `common`, raylib and std/random). `vis/vis00.nim` uses most of them on
-the demo puzzle and is the best starting point; `nimble vis 91` … `95` run one demo per component group
+the demo puzzle and is the best starting point; `nimble vis 91` … `97` run one demo per component group
 (sources in `vis/demos/`).
 
 | module | what's in it |
@@ -164,9 +221,10 @@ the demo puzzle and is the best starting point; `nimble vis 91` … `95` run one
 | `effects` | pooled, seeded `ParticleSystem` (`emit`, `burst`), `Effects` with `pulse` rings, `shake`, `fadeInOut` |
 | `graph` | `GraphView`: nodes/edges by key or index, `forceStep` layout, `dagLayers` + `layeredLayout`, `highlight` paths, `pick`, `tween` |
 | `scene3d` | `toRl`/`gridToRl` coordinate conventions, `CameraRig` (`orbitRig`, `followRig`, keyframed `pathRig`, `fitBounds`, opt-in mouse `interact`), `Lighting` (embedded GLSL, `studio` three-point setup), **`Voxels`** – instanced boxes with per-instance colour in one draw call (100k+ is fine), `view3D`, `drawPath`/`drawAxes`/`drawBounds`, `transparentPass` |
-| `asciiray` | the text console (`v.term`), `text`, `measure`, `TextBuffer`, `LogPanel` |
+| `asciiray` | the text console (`v.term`), `text`, `measure`, `lineSize`, `TextBuffer`, `LogPanel`, `overlay` (the UI layer of pixel looks) |
 | `audio` | the synthesizer (`v.audio`), drums, chip modes (`chip`), scales and `mapNote`/`scaleNote`/`panX` |
 | `mml` | `music(...)` / `addChannel(...)`: background music from MML strings |
+| `look` | retro looks and screens (`Look`, `Screen`, `looks[...]`, `screens[...]`, palettes `c64Palette`, `nesPalette`, …); `pixfont` is their font |
 
 A typical step: pace the solution, draw, report.
 
@@ -205,3 +263,5 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 The bundled Inconsolata font is licensed under the SIL Open Font License (resources/Inconsolata-OFL.txt).
+The bundled Unscii 8x8 pixel font (resources/unscii-8.hex, by Viznut) is in the public domain
+(resources/unscii-LICENSE.txt).

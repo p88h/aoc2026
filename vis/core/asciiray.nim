@@ -12,15 +12,58 @@
 ## * Immediate mode (`put`, `write`, `writeln`, `box`, `map`...) draws right
 ##   away; the cursor is reset every frame by the viewer. `TextBuffer` is the
 ##   retained, scrolling variant and `LogPanel` a ring of recent lines.
+## * Under a pixel look (look.nim) all of it – and the hud widgets – switches to
+##   the Unscii pixel font in look pixels and draws into the UI layer, so text
+##   stays crisp instead of being pixelated and dithered. `measure` reports the
+##   pixel font's size then, so layouts computed from it adapt.
 
 import std/[tables, unicode, math]
-import raylib
+import raylib, pixfont
+
+export pixfont.Glyph, pixfont.unloadPixelFont
+
+var
+  pixelScale*: float32      ## > 1 under a pixel look (set by the viewer): text uses the
+                            ## pixel font, in look pixels of this many scene px
+  uiBegin*, uiEnd*: proc()  ## switch drawing into the UI layer and back (set by the viewer)
+  uiDepth: int
+
+proc pixelMode*(): bool {.inline.} = pixelScale > 1
+
+template overlay*(body: untyped) =
+  ## Draws `body` into the UI layer when a pixel look is active – on top of the
+  ## look, unpixelated, in palette colours without dithering – and straight
+  ## into the scene otherwise. Text, the console and the hud widgets use it
+  ## already; wrap custom UI (boxes, markers) in it. Not inside 3D mode.
+  if uiBegin == nil: body
+  else:
+    if uiDepth == 0: uiBegin()
+    inc uiDepth
+    try: body
+    finally:
+      dec uiDepth
+      if uiDepth == 0: uiEnd()
+
+proc uiPx*(): float32 {.inline.} =
+  ## The smallest visible step: a scene px, or a look pixel under a pixel look
+  ## (use it for outline offsets and line widths in UI code).
+  if pixelMode(): pixelScale else: 1
+
+proc snapUi*(x: float32): float32 {.inline.} =
+  ## `x` on the look's pixel grid (unchanged without a pixel look).
+  if pixelMode(): round(x / pixelScale) * pixelScale else: x
+
+proc textCell(size: int32): float32 =
+  ## Pixel font cell (scene px) for a requested size: the nearest integer
+  ## multiple of the 8x8 glyph, at least 1.
+  Glyph.float32 * max(1'f32, round(size.float32 / (Glyph.float32 * pixelScale))) * pixelScale
 
 const fontData = staticRead("../../resources/Inconsolata-SemiBold.ttf")
 
 const codepoints = block:
   var cps: seq[int32]
-  for r in [(0x20, 0x7E), (0xA0, 0xFF), (0x2010, 0x2027), (0x2190, 0x21FF), (0x25A0, 0x25FF),
+  for r in [(0x20, 0x7E), (0xA0, 0xFF), (0x391, 0x3C9), (0x2010, 0x2027), (0x2070, 0x209F), (0x2190, 0x21FF), (0x2200, 0x22FF),
+            (0x25A0, 0x25FF),
             (0x2600, 0x2606), (0x2660, 0x2667), (0x2713, 0x2717)]:
     for c in r[0] .. r[1]: cps.add int32(c)
   cps
@@ -43,8 +86,16 @@ proc unloadFonts*() =
   fontCache.clear()
 
 proc measure*(s: string, size: int32): Vector2 =
-  ## Pixel size of `s` drawn with the embedded font at `size`.
+  ## Pixel size of `s` drawn with the embedded font at `size` (the pixel font
+  ## under a pixel look).
+  if pixelMode():
+    let c = textCell(size)
+    return Vector2(x: s.runeLen.float32 * c, y: c)
   measureText(font(size), s, size.float32, 0)
+
+proc lineSize*(size: int32): float32 =
+  ## Height of a line of text at `size`: `size`, or the pixel font's cell.
+  if pixelMode(): textCell(size) else: size.float32
 
 
 # ---------------------------------------------------------------------------
@@ -183,52 +234,80 @@ proc anchored*(pos, size: Vector2, anchor: Anchor): Vector2 =
 proc text*(s: string, pos: Vector2, size: int32 = 20, color = RayWhite, anchor = TopLeft) =
   ## Free-positioned text (titles, labels) in any size.
   let p = anchored(pos, measure(s, size), anchor)
-  drawText(font(size), s, p, size.float32, 0, color)
+  if pixelMode():
+    overlay: drawPixelText(s, Vector2(x: snapUi(p.x), y: snapUi(p.y)), textCell(size), color)
+  else:
+    drawText(font(size), s, p, size.float32, 0, color)
 
 type AsciiRay* = ref object
   size*: int32         ## font size in px = cell height
   cw*, ch*: float32    ## cell size in px
-  cols*, rows*: int
+  cols*, rows*: int    ## (all four follow the look: bigger cells, fewer of them, under a pixel look)
   origin*: Vector2     ## pixel position of cell (0, 0)
   fg*: Color           ## default foreground
   cx*, cy*: int        ## cursor, in cells
+  area: Vector2
+  fitFor: float32      ## pixelScale the grid was computed for
+
+proc fit*(a: AsciiRay) =
+  ## Recomputes the cell grid for the current look (automatic on drawing).
+  a.fitFor = pixelScale
+  if pixelMode():
+    a.cw = textCell(a.size)
+    a.ch = a.cw
+  else:
+    a.ch = a.size.float32
+    a.cw = measureText(font(a.size), "M", a.size.float32, 0).x
+  a.cols = int((a.area.x - a.origin.x) / a.cw)
+  a.rows = int((a.area.y - a.origin.y) / a.ch)
 
 proc newAsciiRay*(size: int32, width, height: float32, origin = Vector2()): AsciiRay =
-  let f = font(size).unsafeAddr
-  result = AsciiRay(size: size, ch: size.float32, cw: measureText(f[], "M", size.float32, 0).x,
-                    origin: origin, fg: RayWhite)
-  result.cols = int((width - origin.x) / result.cw)
-  result.rows = int((height - origin.y) / result.ch)
+  result = AsciiRay(size: size, origin: origin, fg: RayWhite, area: Vector2(x: width, y: height))
+  result.fit()
+
+template synced(a: AsciiRay) =
+  if a.fitFor != pixelScale: a.fit()
 
 proc cellPos*(a: AsciiRay, col, row: int): Vector2 {.inline.} =
-  Vector2(x: a.origin.x + col.float32 * a.cw, y: a.origin.y + row.float32 * a.ch)
+  a.synced
+  Vector2(x: snapUi(a.origin.x) + col.float32 * a.cw, y: snapUi(a.origin.y) + row.float32 * a.ch)
 
 proc cellRect*(a: AsciiRay, col, row: int, w = 1, h = 1): Rectangle =
   let p = a.cellPos(col, row)
   Rectangle(x: p.x, y: p.y, width: w.float32 * a.cw, height: h.float32 * a.ch)
 
 proc cellAt*(a: AsciiRay, p: Vector2): (int, int) =
-  (int((p.x - a.origin.x) / a.cw), int((p.y - a.origin.y) / a.ch))
+  a.synced
+  (int((p.x - snapUi(a.origin.x)) / a.cw), int((p.y - snapUi(a.origin.y)) / a.ch))
+
+proc glyph(a: AsciiRay, r: Rune, col, row: int, fg: Color) =
+  ## One non-space rune: shapes for box drawing (the pixel font has its own,
+  ## made to join), then the font.
+  if pixelMode():
+    if hasGlyph(r) or not drawShape(r, a.cellRect(col, row), fg): drawGlyph(r, a.cellPos(col, row), a.cw, fg)
+  elif not drawShape(r, a.cellRect(col, row), fg):
+    drawTextCodepoint(font(a.size), r, a.cellPos(col, row), a.size.float32, fg)
 
 proc put*(a: AsciiRay, col, row: int, r: Rune, fg: Color, bg = Blank) =
+  a.synced
   if col < 0 or row < 0 or col >= a.cols or row >= a.rows: return
-  if bg.a > 0: drawRectangle(a.cellRect(col, row), bg)
-  if r != Rune(' ') and not drawShape(r, a.cellRect(col, row), fg):
-    drawTextCodepoint(font(a.size), r, a.cellPos(col, row), a.size.float32, fg)
+  overlay:
+    if bg.a > 0: drawRectangle(a.cellRect(col, row), bg)
+    if r != Rune(' '): a.glyph(r, col, row, fg)
 
 proc put*(a: AsciiRay, col, row: int, s: string, fg: Color, bg = Blank) =
   ## Draws `s` (UTF-8) starting at cell (col, row), clipped to the console.
+  a.synced
   if row < 0 or row >= a.rows: return
   var c = col
-  if bg.a > 0:
-    let n = min(s.runeLen, a.cols - col)
-    if n > 0: drawRectangle(a.cellRect(max(col, 0), row, n - max(0, -col)), bg)
-  let f = font(a.size).unsafeAddr
-  for r in s.runes:
-    if c >= a.cols: break
-    if c >= 0 and r != Rune(' ') and not drawShape(r, a.cellRect(c, row), fg):
-      drawTextCodepoint(f[], r, a.cellPos(c, row), a.size.float32, fg)
-    inc c
+  overlay:
+    if bg.a > 0:
+      let n = min(s.runeLen, a.cols - col)
+      if n > 0: drawRectangle(a.cellRect(max(col, 0), row, n - max(0, -col)), bg)
+    for r in s.runes:
+      if c >= a.cols: break
+      if c >= 0 and r != Rune(' '): a.glyph(r, c, row, fg)
+      inc c
 
 proc put*(a: AsciiRay, col, row: int, s: string) = a.put(col, row, s, a.fg)
 
@@ -237,13 +316,15 @@ proc moveTo*(a: AsciiRay, col, row: int) = (a.cx, a.cy) = (col, row)
 
 proc write*(a: AsciiRay, s: string, fg: Color, bg = Blank) =
   ## Writes at the cursor and advances it, wrapping at the right edge.
-  for r in s.runes:
-    if r == Rune('\n'):
-      a.cx = 0; inc a.cy; continue
-    if a.cx >= a.cols:
-      a.cx = 0; inc a.cy
-    a.put(a.cx, a.cy, r, fg, bg)
-    inc a.cx
+  a.synced
+  overlay:
+    for r in s.runes:
+      if r == Rune('\n'):
+        a.cx = 0; inc a.cy; continue
+      if a.cx >= a.cols:
+        a.cx = 0; inc a.cy
+      a.put(a.cx, a.cy, r, fg, bg)
+      inc a.cx
 
 proc write*(a: AsciiRay, s: string) = a.write(s, a.fg)
 
@@ -255,15 +336,13 @@ proc writeln*(a: AsciiRay, s: string, fg: Color, bg = Blank) =
 proc writeln*(a: AsciiRay, s = "") = a.writeln(s, a.fg)
 
 proc fill*(a: AsciiRay, col, row, w, h: int, bg: Color) =
-  drawRectangle(a.cellRect(col, row, w, h), bg)
+  overlay: drawRectangle(a.cellRect(col, row, w, h), bg)
 
 const boxChars: array[BoxStyle, array[6, string]] = [
   ["┌", "┐", "└", "┘", "─", "│"], ["╔", "╗", "╚", "╝", "═", "║"], ["╭", "╮", "╰", "╯", "─", "│"],
   ["┏", "┓", "┗", "┛", "━", "┃"], ["+", "+", "+", "+", "-", "|"]]
 
-proc box*(a: AsciiRay, col, row, w, h: int, fg: Color, title = "", style = Single, bg = Blank) =
-  ## Frame of w x h cells (including the border) with an optional title.
-  if w < 2 or h < 2: return
+proc boxImpl(a: AsciiRay, col, row, w, h: int, fg: Color, title: string, style: BoxStyle, bg: Color) =
   if bg.a > 0: a.fill(col, row, w, h, bg)
   let b = boxChars[style]
   var horiz = ""
@@ -281,16 +360,24 @@ proc box*(a: AsciiRay, col, row, w, h: int, fg: Color, title = "", style = Singl
     a.put(col, y, b[5], fg)
     a.put(col + w - 1, y, b[5], fg)
 
+proc box*(a: AsciiRay, col, row, w, h: int, fg: Color, title = "", style = Single, bg = Blank) =
+  ## Frame of w x h cells (including the border) with an optional title.
+  if w < 2 or h < 2: return
+  overlay:
+    a.boxImpl(col, row, w, h, fg, title, style, bg)
+
 proc map*(a: AsciiRay, col, row: int, lines: openArray[string], color: proc(c: char): Color) =
   ## ASCII-art block (e.g. a puzzle grid) with per-character colours.
-  for y, line in lines:
-    for x, c in line:
-      if c != ' ': a.put(col + x, row + y, Rune(c), color(c))
+  overlay:
+    for y, line in lines:
+      for x, c in line:
+        if c != ' ': a.put(col + x, row + y, Rune(c), color(c))
 
 proc map*(a: AsciiRay, col, row: int, lines: openArray[string], palette: Table[char, Color], default = Gray) =
-  for y, line in lines:
-    for x, c in line:
-      if c != ' ': a.put(col + x, row + y, Rune(c), palette.getOrDefault(c, default))
+  overlay:
+    for y, line in lines:
+      for x, c in line:
+        if c != ' ': a.put(col + x, row + y, Rune(c), palette.getOrDefault(c, default))
 
 # ---------------------------------------------------------------------------
 # Retained text buffer: write to it when things change, draw it every frame.
@@ -344,14 +431,14 @@ proc writeln*(b: var TextBuffer, s: string, fg: Color) = b.write(s & "\n", fg)
 proc writeln*(b: var TextBuffer, s = "") = b.write(s & "\n", b.fg)
 
 proc draw*(a: AsciiRay, b: TextBuffer, col = 0, row = 0) =
-  let f = font(a.size).unsafeAddr
-  for y in 0 ..< b.rows:
-    for x in 0 ..< b.cols:
-      let c = b.cells[y * b.cols + x]
-      if c.bg.a > 0: drawRectangle(a.cellRect(col + x, row + y), c.bg)
-      if c.r != Rune(' ') and c.r != Rune(0) and col + x < a.cols and row + y < a.rows and
-          not drawShape(c.r, a.cellRect(col + x, row + y), c.fg):
-        drawTextCodepoint(f[], c.r, a.cellPos(col + x, row + y), a.size.float32, c.fg)
+  a.synced
+  overlay:
+    for y in 0 ..< b.rows:
+      for x in 0 ..< b.cols:
+        let c = b.cells[y * b.cols + x]
+        if c.bg.a > 0: drawRectangle(a.cellRect(col + x, row + y), c.bg)
+        if c.r != Rune(' ') and c.r != Rune(0) and col + x < a.cols and row + y < a.rows:
+          a.glyph(c.r, col + x, row + y, c.fg)
 
 # ---------------------------------------------------------------------------
 # Log panel: the last N lines of a stream of messages.
@@ -368,8 +455,9 @@ proc add*(p: var LogPanel, s: string, color = RayWhite) =
 
 proc draw*(a: AsciiRay, p: LogPanel, col, row: int, fade = true) =
   ## Draws the lines top to bottom; older lines fade out when `fade` is set.
-  for i, (s, c) in p.lines:
-    var color = c
-    if fade and p.lines.len > 1:
-      color.a = uint8(80 + 175 * i div (p.lines.len - 1))
-    a.put(col, row + i, s, color)
+  overlay:
+    for i, (s, c) in p.lines:
+      var color = c
+      if fade and p.lines.len > 1:
+        color.a = uint8(80 + 175 * i div (p.lines.len - 1))
+      a.put(col, row + i, s, color)

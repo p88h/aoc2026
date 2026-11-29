@@ -1,13 +1,15 @@
 ## Visualisation runner: `vis [N] [rec [live]] [fast] [sample] [mute] [hidden]
-##                            [frames=K] [shot=out/x.png] [out=out/x.mp4] [speed=K]`
+##                            [frames=K] [shot=out/x.png] [out=out/x.mp4] [speed=K] [look=c64] [screen=crt]`
 ##
-## * no day     – the latest day's visualisation (91-94 are component demos)
+## * no day     – the latest day's visualisation (91-97 are component demos)
 ## * rec        – record to out/dayNN.mp4 (uncapped speed unless `live`)
 ## * live       – with rec: keep real-time pacing and live sound
 ## * fast       – don't cap the frame rate
 ## * sample     – run on inputs/dayNN.sample.txt instead of the real input
 ## * hidden     – no visible window (with frames=/shot=/rec for batch renders)
 ## * frames=K   – stop after K frames;  shot=PATH – save the last frame as PNG
+## * look=NAME  – retro look: pixel, gameboy, c64, cga, ega, nes, pico8, atarist, amiga (modern = off)
+## * screen=NAME – screen on top: crt (soft), tv (heavy), flat = off
 
 import std/[os, strutils, sequtils, algorithm]
 import core/viewer, visdays
@@ -31,6 +33,14 @@ proc main() =
     of "shot": opts.shot = val
     of "out": opts.output = val
     of "speed": opts.speed = parseInt(val)
+    of "look":
+      try: discard parseLook(val)
+      except ValueError as e: quit e.msg
+      opts.look = val
+    of "screen":
+      try: discard parseScreen(val)
+      except ValueError as e: quit e.msg
+      opts.screen = val
     else:
       if arg.allCharsInSet(Digits): day = parseInt(arg)
       else: quit "unknown argument: " & arg

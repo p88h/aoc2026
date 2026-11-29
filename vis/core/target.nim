@@ -124,6 +124,10 @@ proc beginTarget*(t: Target) =
   else:
     beginTextureMode(t.resolved)
 
+proc drawFbo*(t: Target): uint32 =
+  ## The framebuffer drawing goes to between beginTarget and endTarget.
+  if t.fbo != 0: t.fbo else: t.resolved.id
+
 proc endTarget*(t: Target) =
   ## Ends drawing and resolves the multisampled buffer into `resolved`.
   endTextureMode()
@@ -133,14 +137,18 @@ proc endTarget*(t: Target) =
     blitFramebuffer(0, 0, t.width, t.height, 0, 0, t.width, t.height, GL_COLOR_BUFFER_BIT)
     disableFramebuffer()
 
-proc readPixels*(t: Target, dest: var seq[byte]) =
-  ## RGBA8 pixels of the resolved texture, bottom row first (GL order;
-  ## feed ffmpeg `-vf vflip`).
-  dest.setLen(t.width.int * t.height.int * 4)
-  enableFramebuffer(t.resolved.id)
+proc readPixels*(rt: RenderTexture2D, dest: var seq[byte]) =
+  ## RGBA8 pixels of a render texture, bottom row first (GL order; feed ffmpeg
+  ## `-vf vflip`).
+  let w = rt.texture.width
+  let h = rt.texture.height
+  dest.setLen(w.int * h.int * 4)
+  enableFramebuffer(rt.id)
   glPixelStorei(GL_PACK_ALIGNMENT, 1)
-  glReadPixels(0, 0, t.width, t.height, GL_RGBA, GL_UNSIGNED_BYTE, dest[0].addr)
+  glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, dest[0].addr)
   disableFramebuffer()
+
+proc readPixels*(t: Target, dest: var seq[byte]) = t.resolved.readPixels(dest)
 
 proc destRect*(t: Target, screenW, screenH: float32): Rectangle =
   ## Largest rectangle with the target's aspect ratio centred in the screen.
@@ -155,20 +163,25 @@ proc clearDepth*() =
   drawRenderBatchActive()
   glClear(GL_DEPTH_BUFFER_BIT)
 
-proc present*(t: Target, screenW, screenH: float32) =
-  ## Draws the resolved texture letterboxed into the current (window) framebuffer.
-  ## Blending is off: translucent drawing leaves the scene's alpha below 255
-  ## (raylib blends alpha like colour), which must not show through.
+proc present*(t: Target, rt: RenderTexture2D, screenW, screenH: float32) =
+  ## Draws `rt` (the resolved scene, or a post-processed copy of it)
+  ## letterboxed into the current (window) framebuffer. Blending is off:
+  ## translucent drawing leaves the scene's alpha below 255 (raylib blends alpha
+  ## like colour), which must not show through.
   let src = Rectangle(x: 0, y: 0, width: t.width.float32, height: -t.height.float32)
   drawRenderBatchActive()
   disableColorBlend()
-  drawTexture(t.resolved.texture, src, t.destRect(screenW, screenH), Vector2(), 0, White)
+  drawTexture(rt.texture, src, t.destRect(screenW, screenH), Vector2(), 0, White)
   drawRenderBatchActive()
   enableColorBlend()
 
-proc saveScreenshot*(t: Target, path: string): bool =
-  ## PNG of the resolved scene (opaque, like the video).
-  var img = loadImageFromTexture(t.resolved.texture)
+proc present*(t: Target, screenW, screenH: float32) = t.present(t.resolved, screenW, screenH)
+
+proc saveScreenshot*(rt: RenderTexture2D, path: string): bool =
+  ## PNG of a render texture (opaque, like the video).
+  var img = loadImageFromTexture(rt.texture)
   imageFlipVertical(img)
   imageFormat(img, UncompressedR8g8b8)
   exportImage(img, path)
+
+proc saveScreenshot*(t: Target, path: string): bool = t.resolved.saveScreenshot(path)

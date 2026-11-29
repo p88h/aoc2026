@@ -1,0 +1,6 @@
+unscii-8.hex – the 8x8 variant of Unscii by Viznut, from http://viznut.fi/unscii/
+
+"unscii-16-full" falls under GPL because of how Unifont is licensed; the other
+variants are in the Public Domain.
+
+Used here as the pixel font of the retro looks (vis/core/pixfont.nim).

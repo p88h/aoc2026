@@ -19,15 +19,15 @@
 ##
 ## Preview keys (disabled while recording): Space pause, Right/N single step,
 ## Up/Down speed x2 / /2, R restart, S screenshot, H toggle status bar,
-## C next sound chip mode (see chip.nim).
+## C next sound chip mode (see chip.nim), V next retro look, T next screen (see look.nim).
 ## Q/Esc quit, also while recording (the file is then kept as `.partial.mp4`).
 
 import std/[os, strutils, random, monotimes, times, posix]
 import raylib, rlgl
-import target, recorder, audio, asciiray
+import target, recorder, audio, asciiray, look
 import common
 
-export raylib, target, audio, asciiray, random
+export raylib, target, audio, asciiray, random, look
 
 type
   WindowCfg* = object
@@ -42,6 +42,8 @@ type
     maxSeconds*: float = 0    ## stop after this long (0 = until step returns true)
     title*: string = ""
     seed*: uint32 = 2026
+    look*: Look = Look.Modern ## retro look (look.nim); `v.look` changes it later
+    screen*: Screen = Screen.Flat ## CRT or TV screen on top (look.nim); `v.screen` changes it later
 
   Options* = object
     ## Command line switches (see vis/vis.nim).
@@ -50,6 +52,8 @@ type
     shot*: string             ## save the final frame as PNG
     output*: string           ## recording path
     speed*: int = 1
+    look*: string             ## overrides WindowCfg.look, e.g. "c64"
+    screen*: string           ## overrides WindowCfg.screen, e.g. "crt"
 
   Vis* = ref object
     cfg*: WindowCfg
@@ -61,6 +65,8 @@ type
     rng*: Rand                ## seeded from cfg.seed; use instead of global random
     recording*: bool
     useSample*: bool
+    look*: Look               ## retro look of the output (see look.nim)
+    screen*: Screen           ## screen effect on top of the look
     scene: Target
     sceneRect: Rectangle      ## where the scene is shown in the window
 
@@ -107,10 +113,14 @@ var activeScene: ptr Target
 template withTexture*(rt: RenderTexture2D, body: untyped) =
   ## Draws into another render texture from inside `step`, then returns to the
   ## scene (endTextureMode alone would fall back to the window framebuffer).
-  ## Don't use inside beginMode2D/3D.
+  ## Don't use inside beginMode2D/3D. Text drawn here stays in the texture
+  ## (no UI layer).
+  let ui = (uiBegin, uiEnd)
+  uiBegin = nil; uiEnd = nil
   beginTextureMode(rt)
   body
   endTextureMode()
+  (uiBegin, uiEnd) = ui
   if activeScene != nil: activeScene[].beginTarget()
 
 # ---------------------------------------------------------------------------
@@ -132,7 +142,7 @@ proc fitWindow(cfg: WindowCfg) =
 proc statusLine(v: Vis, paused: bool, speed: int, fpsShown: float, holdLeft: int): string =
   result = "day " & align($v.day, 2, '0') & "  frame " & $v.frame & "  t=" & formatFloat(v.time, ffDecimal, 1) & "s"
   result.add "  " & formatFloat(fpsShown, ffDecimal, 0) & " fps"
-  result.add "  sound: " & $v.audio.chip
+  result.add "  sound: " & $v.audio.chip & "  look: " & $v.look & "  screen: " & $v.screen
   if speed != 1: result.add "  x" & $speed
   if paused: result.add "  PAUSED"
   if v.recording: result.add "  ● REC"
@@ -142,9 +152,26 @@ var interrupted = false
 
 proc onSignal(sig: cint) {.noconv.} = interrupted = true
 
+proc parseName[T: enum](s, what: string): T =
+  for x in T:
+    if cmpIgnoreCase($x, s) == 0: return x
+  var names: seq[string]
+  for x in T: names.add toLowerAscii($x)
+  raise newException(ValueError, "unknown " & what & " '" & s & "' – have " & names.join(", "))
+
+proc parseLook*(s: string): Look =
+  ## A look by (case-insensitive) name, e.g. "gameboy", "c64".
+  parseName[Look](s, "look")
+
+proc parseScreen*(s: string): Screen =
+  ## A screen by (case-insensitive) name: "flat", "crt", "tv".
+  parseName[Screen](s, "screen")
+
 proc run*(e: VisEntry, opts: Options): bool {.discardable.} =
   ## Runs a visualisation; false if a recording failed or was cut short.
-  let cfg = e.cfg
+  var cfg = e.cfg
+  if opts.look.len > 0: cfg.look = parseLook(opts.look)
+  if opts.screen.len > 0: cfg.screen = parseScreen(opts.screen)
   let flags = if opts.hidden: flags(WindowResizable, WindowHighdpi, WindowHidden)
               else: flags(WindowResizable, WindowHighdpi)
   setTraceLogLevel(Warning)
@@ -160,10 +187,13 @@ proc run*(e: VisEntry, opts: Options): bool {.discardable.} =
   setTargetFPS(if realtime: cfg.fps else: 0)
   let liveAudio = realtime and not opts.mute and not opts.hidden
 
-  let v = Vis(cfg: cfg, day: e.day, recording: opts.record, useSample: opts.sample,
+  let v = Vis(cfg: cfg, day: e.day, recording: opts.record, useSample: opts.sample, look: cfg.look, screen: cfg.screen,
               audio: newSynth(cfg.fps.int, cfg.seed))
   var rec: Recorder
   var step: StepProc
+  var post: Post
+  var posted = (frame: -1, look: Look.Modern, screen: Screen.Flat)  # what post.rt holds
+  var drawnLook = cfg.look  # the look the last frame's text was routed for
   var pixels: seq[byte]
   var paused = false
   var speed = max(1, opts.speed)
@@ -177,8 +207,34 @@ proc run*(e: VisEntry, opts: Options): bool {.discardable.} =
   let holdFrames = int(cfg.hold * cfg.fps.float)
   let maxFrames = int(cfg.maxSeconds * cfg.fps.float)
 
+  proc output(): ptr RenderTexture2D =
+    ## What is shown and recorded: the scene, or the scene through the look and screen.
+    # a new look shows right away (V while paused) unless the frame's text went
+    # elsewhere (into the UI layer or not, or a different pixel size): then next frame
+    let look = if pixelOf(v.look) == pixelOf(drawnLook): v.look else: drawnLook
+    if look == Look.Modern and v.screen == Screen.Flat: return v.scene.resolved.addr
+    if posted != (v.frame, look, v.screen):
+      post.apply(v.scene.resolved.texture, look, v.screen, v.frame, ui = pixelScale > 1)
+      posted = (v.frame, look, v.screen)
+    post.rt.addr
+
+  proc beginUiHook() = post.beginUi()
+  proc endUiHook() = post.endUi(v.scene.drawFbo, cfg.width, cfg.height)
+
+  proc startUi() =
+    ## Under a pixel look, text and widgets go to a fresh UI layer (asciiray's `overlay`).
+    drawnLook = v.look
+    pixelScale = pixelOf(v.look)
+    if pixelScale > 0:
+      post.prepareUi(pixelScale)
+      (uiBegin, uiEnd) = (beginUiHook, endUiHook)
+      post.clearUi(v.scene.drawFbo, cfg.width, cfg.height)
+    else:
+      uiBegin = nil; uiEnd = nil
+
   proc restart() =
     step = nil
+    posted.frame = -1
     GC_fullCollect()           # release the old state's GPU resources now
     v.audio.reset()
     v.rng = initRand(cfg.seed.int64)
@@ -187,6 +243,7 @@ proc run*(e: VisEntry, opts: Options): bool {.discardable.} =
     holdLeft = -1
     v.scene.beginTarget()      # init may draw into the scene (e.g. a static background)
     clearBackground(cfg.background)
+    startUi()
     activeScene = v.scene.addr
     try:
       step = e.start(v)
@@ -198,6 +255,7 @@ proc run*(e: VisEntry, opts: Options): bool {.discardable.} =
     if not opts.hidden: fitWindow(cfg)
     v.scene = initTarget(cfg.width, cfg.height, cfg.msaa)
     v.term = newAsciiRay(cfg.fontSize, v.width, v.height)
+    post = initPost(cfg.width, cfg.height)
     if liveAudio: v.audio.startLive()
     if opts.record:
       let path = if opts.output.len > 0: opts.output else: "out/day" & align($e.day, 2, '0') & ".mp4"
@@ -217,11 +275,13 @@ proc run*(e: VisEntry, opts: Options): bool {.discardable.} =
         if isKeyPressed(Down): speed = max(speed div 2, 1)
         if isKeyPressed(H): showStatus = not showStatus
         if isKeyPressed(C): v.audio.chip = Chip((v.audio.chip.ord + 1) mod (Chip.high.ord + 1))
+        if isKeyPressed(V): v.look = Look((v.look.ord + 1) mod (Look.high.ord + 1))
+        if isKeyPressed(T): v.screen = Screen((v.screen.ord + 1) mod (Screen.high.ord + 1))
         if isKeyPressed(R): (restart(); paused = false; v.audio.clearLive())
         if isKeyPressed(S):
           createDir("out")
           let p = "out/day" & align($e.day, 2, '0') & "-" & align($max(0, v.frame - 1), 5, '0') & ".png"
-          if v.scene.saveScreenshot(p): echo "Saved ", p
+          if output()[].saveScreenshot(p): echo "Saved ", p
       if isKeyPressed(Q): break
       # live sound follows the audio clock at normal speed; otherwise (recording,
       # fast-forward, stepping, no device) audio is rendered frame by frame
@@ -233,6 +293,7 @@ proc run*(e: VisEntry, opts: Options): bool {.discardable.} =
           v.scene.beginTarget()
           activeScene = v.scene.addr
           if cfg.clear: clearBackground(cfg.background) else: clearDepth()
+          startUi()
           v.term.home()
           let done = step(v)
           activeScene = nil
@@ -250,7 +311,7 @@ proc run*(e: VisEntry, opts: Options): bool {.discardable.} =
         if not audioClock:
           let pcm = v.audio.renderFrame()
           if v.recording:
-            v.scene.readPixels(pixels)
+            output()[].readPixels(pixels)
             rec.addFrame(pixels)
             rec.addAudio(pcm)
             v.recording = rec.running
@@ -272,7 +333,7 @@ proc run*(e: VisEntry, opts: Options): bool {.discardable.} =
       let sw = getScreenWidth().float32
       let sh = getScreenHeight().float32
       v.sceneRect = v.scene.destRect(sw, sh)
-      v.scene.present(sw, sh)
+      v.scene.present(output()[], sw, sh)
       if showStatus:   # drawn on the window only, never recorded
         let line = v.statusLine(paused, speed, fpsShown, holdLeft)
         let px = int32(16 * getWindowScaleDPI().y)  # rasterise at the real pixel size
@@ -284,7 +345,7 @@ proc run*(e: VisEntry, opts: Options): bool {.discardable.} =
 
     if opts.shot.len > 0:
       if opts.shot.parentDir.len > 0: createDir(opts.shot.parentDir)
-      if v.scene.saveScreenshot(opts.shot): echo "Saved ", opts.shot
+      if output()[].saveScreenshot(opts.shot): echo "Saved ", opts.shot
     if v.finished and not batch: complete = true
     result = not opts.record or (complete and not interrupted and not rec.failed)
   finally:
@@ -295,5 +356,10 @@ proc run*(e: VisEntry, opts: Options): bool {.discardable.} =
     v.audio.closeLive()
     `=destroy`(v.scene)
     wasMoved(v.scene)
+    uiBegin = nil; uiEnd = nil
+    pixelScale = 0
+    `=destroy`(post)
+    wasMoved(post)
     unloadFonts()
+    unloadPixelFont()
     closeWindow()

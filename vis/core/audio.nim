@@ -1,7 +1,7 @@
 ## Frame-locked procedural audio.
 ##
 ## Day code triggers sounds at any time during a frame (`tone`, `note`, `pluck`,
-## `click`, `sweep`, sustained `start`/`setFreq`/`stop` voices...). Voices
+## `click`, `thock`, `sweep`, sustained `start`/`setFreq`/`stop` voices...). Voices
 ## persist across frames until their envelope ends. `renderFrame` mixes exactly
 ## one video frame's worth of stereo samples – silence included – so a
 ## recording's audio can never drift from the video. Live playback renders on
@@ -148,6 +148,7 @@ type
     led: array[2, Biquad]
     clock: int               ## samples rendered so far
     musicVolume*: float32    ## volume of tracks (applies to notes starting after a change)
+    thockFrame, thocks: int  ## key sounds started in the current frame
     live: LiveOut
 
 proc updateAudioStreamRaw(stream: AudioStream, data: pointer, frameCount: int32) {.importc: "UpdateAudioStream",
@@ -599,6 +600,27 @@ proc kick*(s: Synth, vol = 0.5, pan = 0.0, at = 0.0) = s.drum(Drum.Kick, vol, pa
 proc snare*(s: Synth, vol = 0.5, pan = 0.0, at = 0.0) = s.drum(Drum.Snare, vol, pan, s.delayOf(at))
 proc hat*(s: Synth, vol = 0.5, pan = 0.0, at = 0.0, open = false) =
   s.drum(if open: Drum.OpenHat else: Drum.Hat, vol, pan, s.delayOf(at))
+
+proc thock*(s: Synth, vol = 0.25, pan = 0.0, at = 0.0, pitch = 1.0) =
+  ## A mechanical keyboard key bottoming out: a short low thump from the case,
+  ## a muffled knock and a faint tick of the cap. Unpitched, so any number of
+  ## steps can use it under music. `pitch` < 1 for big keys (0.65: space bar –
+  ## a step that finishes something), > 1 for small ones; successive presses
+  ## vary a little, like real keys. At most two per frame sound – a burst of
+  ## steps reads as fast typing instead of piling up.
+  if s.thockFrame != s.frameNo: (s.thockFrame = s.frameNo; s.thocks = 0)
+  if s.thocks >= 2: return
+  inc s.thocks
+  let d = s.delayOf(at)
+  let jitter = float32((uint32(s.gen + 1) * 2654435761'u32) shr 24) / 255 - 0.5
+  let p = pitch.float32 * (1 + 0.08 * jitter)
+  let pn = pan.float32
+  template hit(f, dur: float32, w: Waveform, e: Env, amp: float32, glide = 0'f32) =
+    discard s.spawn(f, dur, Patch(wave: w, env: e, vol: amp, pan: pn), d, glide, false)
+  hit(210 * p, 0.012, Sine, Env(attack: 0.001, decay: 0.045 / p, sustain: 0, release: 0.035), vol * 1.2, 120 * p)
+  hit(520 * p, 0.006, Triangle, Env(attack: 0.0005, decay: 0.018, sustain: 0, release: 0.012), vol * 0.35)
+  hit(1400 * p, 0.006, Noise, Env(attack: 0.0005, decay: 0.022, sustain: 0, release: 0.015), vol * 0.8)
+  hit(6000, 0.002, Noise, Env(attack: 0.0003, decay: 0.005, sustain: 0, release: 0.003), vol * 0.18)
 
 # ---------------------------------------------------------------------------
 # Music: tracks of timed notes, buses with a ping-pong delay

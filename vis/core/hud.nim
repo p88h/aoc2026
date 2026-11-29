@@ -1,6 +1,7 @@
 ## Overlay widgets in scene coordinates, drawn with the embedded font:
 ## a stacking stat panel (`Hud` / `hud` template), panels, progress bars,
-## legends, 3D labels, title cards and answer checks.
+## legends, 3D labels, title cards and answer checks. Under a pixel look they
+## draw into the UI layer with the pixel font, and grow to fit it.
 
 import std/[strutils, math]
 import raylib, viewer, palette, anim
@@ -51,18 +52,15 @@ proc cornerPos(v: Vis, corner: Anchor, margin: float32): Vector2 =
     else: 1
   Vector2(x: margin + fx * (v.width - 2 * margin), y: margin + fy * (v.height - 2 * margin))
 
-proc draw*(h: var Hud, v: Vis) =
-  ## Draws the panel and clears the lines for the next frame. Right and
-  ## centre corners jitter as values change width: keep the Hud in the
-  ## State (it grows `minWidth`) or set `minWidth`.
-  if h.lines.len == 0 and h.title.len == 0: return
-  let lh = h.size.float32 * 1.25
+proc drawImpl(h: var Hud, v: Vis) =
+  let ts = lineSize(h.size)
+  let lh = snapUi(ts * 1.25)
   var lw, vw = 0'f32
   for (l, val, _) in h.lines:
     if l.len > 0:
       lw = max(lw, measure(l, h.size).x)
       vw = max(vw, measure(val, h.size).x)
-  let gap = if lw > 0: h.size.float32 else: 0
+  let gap = if lw > 0: ts else: 0
   var w = lw + gap + vw
   for (l, val, _) in h.lines:
     if l.len == 0: w = max(w, measure(val, h.size).x)
@@ -70,13 +68,14 @@ proc draw*(h: var Hud, v: Vis) =
   w = max(w, h.minWidth)
   h.minWidth = w
   let rows = h.lines.len + ord(h.title.len > 0)
-  let size = Vector2(x: w + 2 * h.pad, y: rows.float32 * lh + 2 * h.pad - (lh - h.size.float32))
+  let pad = snapUi(h.pad)
+  let size = Vector2(x: w + 2 * pad, y: rows.float32 * lh + 2 * pad - (lh - ts))
   let p = anchored(v.cornerPos(h.corner, h.margin), size, h.corner)
-  let rect = Rectangle(x: p.x, y: p.y, width: size.x, height: size.y)
+  let rect = Rectangle(x: snapUi(p.x), y: snapUi(p.y), width: size.x, height: size.y)
   drawRectangleRounded(rect, 0.12, 8, h.backdrop)
-  drawRectangleRoundedLines(rect, 0.12, 8, 1.5, h.outline)
-  var y = p.y + h.pad
-  let x = p.x + h.pad
+  drawRectangleRoundedLines(rect, 0.12, 8, max(1.5, uiPx()), h.outline)
+  var y = rect.y + pad
+  let x = rect.x + pad
   if h.title.len > 0:
     text(h.title, Vector2(x: x, y: y), h.size, theme.gold)
     y += lh
@@ -87,6 +86,13 @@ proc draw*(h: var Hud, v: Vis) =
       text(val, Vector2(x: x + w, y: y), h.size, c, TopRight)
     y += lh
   h.lines.setLen(0)
+
+proc draw*(h: var Hud, v: Vis) =
+  ## Draws the panel and clears the lines for the next frame. Right and
+  ## centre corners jitter as values change width: keep the Hud in the
+  ## State (it grows `minWidth`) or set `minWidth`.
+  if h.lines.len == 0 and h.title.len == 0: return
+  overlay: h.drawImpl(v)
 
 template hud*(v: Vis, corner: Anchor, width: untyped, body: untyped) =
   ## Immediate panel: `body` adds lines to the injected `h`, drawn at the end.
@@ -111,48 +117,56 @@ template hud*(v: Vis, corner: Anchor, body: untyped) =
 
 proc panel*(rect: Rectangle, title = "", color = theme.dim, size = 20'i32, backdrop = theme.panel) =
   ## Translucent box with an outline and an optional title on the top edge.
+  ## The backdrop stays in the scene, under whatever is drawn into the panel
+  ## next; outline and title go to the UI layer under a pixel look.
   drawRectangleRounded(rect, 0.04, 8, backdrop)
-  drawRectangleRoundedLines(rect, 0.04, 8, 2, color)
-  if title.len > 0:
-    let t = " " & title & " "
-    let m = measure(t, size)
-    let p = Vector2(x: rect.x + 16, y: rect.y - m.y / 2)
-    drawRectangle(Rectangle(x: p.x, y: p.y, width: m.x, height: m.y), theme.bg)
-    text(t, p, size, color)
+  overlay:
+    drawRectangleRoundedLines(rect, 0.04, 8, max(2, uiPx()), color)
+    if title.len > 0:
+      let t = " " & title & " "
+      let m = measure(t, size)
+      let p = Vector2(x: snapUi(rect.x + 16), y: snapUi(rect.y - m.y / 2))
+      drawRectangle(Rectangle(x: p.x, y: p.y, width: m.x, height: m.y), theme.bg)
+      text(t, p, size, color)
 
 proc progressBar*(rect: Rectangle, frac: float32, fg = theme.green, bg = theme.floor,
                   label = "", size = 0'i32) =
   ## Horizontal bar filled to `frac` (clamped); the label (with percentage)
   ## is centred, sized to the bar unless `size` is given.
   let f = clamp01(frac)
-  drawRectangle(rect, bg)
-  drawRectangle(Rectangle(x: rect.x, y: rect.y, width: rect.width * f, height: rect.height), fg)
-  drawRectangleLines(rect, 1, theme.dim)
   let s = if size > 0: size else: max(10'i32, int32(rect.height * 0.7))
   let t = (if label.len > 0: label & "  " else: "") & $int(floor(f * 100)) & "%"
   let c = Vector2(x: rect.x + rect.width / 2, y: rect.y + rect.height / 2)
-  for d in [(-1'f32, 0'f32), (1, 0), (0, -1), (0, 1), (1, 1)]:  # dark outline, legible on any fill
-    text(t, Vector2(x: c.x + d[0], y: c.y + d[1]), s, Color(r: 0, g: 0, b: 0, a: 220), Center)
-  text(t, c, s, theme.highlight, Center)
+  let o = uiPx()
+  overlay:
+    drawRectangle(rect, bg)
+    drawRectangle(Rectangle(x: rect.x, y: rect.y, width: rect.width * f, height: rect.height), fg)
+    drawRectangleLines(rect, o, theme.dim)
+    for d in [(-o, 0'f32), (o, 0'f32), (0'f32, -o), (0'f32, o), (o, o)]:  # dark outline, legible on any fill
+      text(t, Vector2(x: c.x + d[0], y: c.y + d[1]), s, Color(r: 0, g: 0, b: 0, a: 220), Center)
+    text(t, c, s, theme.highlight, Center)
 
 proc legend*(items: openArray[(Color, string)], pos: Vector2, size = 20'i32,
              anchor = TopLeft, backdrop = theme.panel, outline = theme.wall) =
   ## Colour swatches with labels, one per line.
   if items.len == 0: return
-  let lh = size.float32 * 1.3
-  let sw = size.float32 * 0.8
+  let ts = lineSize(size)
+  let lh = snapUi(ts * 1.3)
+  let sw = snapUi(ts * 0.8)
   var w = 0'f32
   for (_, s) in items: w = max(w, measure(s, size).x)
-  let pad = size.float32 * 0.5
-  let box = Vector2(x: sw + pad + w + 2 * pad, y: items.len.float32 * lh + 2 * pad - (lh - size.float32))
-  let p = anchored(pos, box, anchor)
+  let pad = snapUi(ts * 0.5)
+  let box = Vector2(x: sw + pad + w + 2 * pad, y: items.len.float32 * lh + 2 * pad - (lh - ts))
+  let a = anchored(pos, box, anchor)
+  let p = Vector2(x: snapUi(a.x), y: snapUi(a.y))
   let rect = Rectangle(x: p.x, y: p.y, width: box.x, height: box.y)
-  drawRectangleRounded(rect, 0.12, 8, backdrop)
-  drawRectangleRoundedLines(rect, 0.12, 8, 1.5, outline)
-  for i, (c, s) in items:
-    let y = p.y + pad + i.float32 * lh
-    drawRectangle(Rectangle(x: p.x + pad, y: y + (size.float32 - sw) / 2, width: sw, height: sw), c)
-    text(s, Vector2(x: p.x + 2 * pad + sw, y: y), size, theme.text)
+  overlay:
+    drawRectangleRounded(rect, 0.12, 8, backdrop)
+    drawRectangleRoundedLines(rect, 0.12, 8, max(1.5, uiPx()), outline)
+    for i, (c, s) in items:
+      let y = p.y + pad + i.float32 * lh
+      drawRectangle(Rectangle(x: p.x + pad, y: snapUi(y + (ts - sw) / 2), width: sw, height: sw), c)
+      text(s, Vector2(x: p.x + 2 * pad + sw, y: y), size, theme.text)
 
 proc label3D*(v: Vis, cam: Camera3D, world: Vector3, s: string, size = 20'i32,
               color = theme.text, anchor = Bottom, outline = theme.bg) =
@@ -160,11 +174,12 @@ proc label3D*(v: Vis, cam: Camera3D, world: Vector3, s: string, size = 20'i32,
   ## camera. The outline keeps it readable over geometry of a similar colour.
   if dotProduct(world - cam.position, cam.target - cam.position) <= 0: return
   let p = getWorldToScreen(world, cam, v.cfg.width, v.cfg.height)
-  if outline.a > 0:
-    let d = max(1'f32, size.float32 / 14)
-    for (dx, dy) in [(-d, 0'f32), (d, 0'f32), (0'f32, -d), (0'f32, d), (-d, -d), (d, d), (-d, d), (d, -d)]:
-      text(s, Vector2(x: p.x + dx, y: p.y + dy), size, outline, anchor)
-  text(s, p, size, color, anchor)
+  overlay:
+    if outline.a > 0:
+      let d = if pixelMode(): uiPx() else: max(1'f32, size.float32 / 14)
+      for (dx, dy) in [(-d, 0'f32), (d, 0'f32), (0'f32, -d), (0'f32, d), (-d, -d), (d, d), (-d, d), (d, -d)]:
+        text(s, Vector2(x: p.x + dx, y: p.y + dy), size, outline, anchor)
+    text(s, p, size, color, anchor)
 
 proc titleCard*(v: Vis, title: string, subtitle = "", frames = 150, start = 0,
                 color = theme.green): bool {.discardable.} =
@@ -176,14 +191,16 @@ proc titleCard*(v: Vis, title: string, subtitle = "", frames = 150, start = 0,
   let a = min(window(f, 0, fadeLen, easeOutQuad), 1 - window(f, frames - fadeLen, fadeLen, easeInQuad))
   let ts = int32(v.height / 10)
   let ss = int32(v.height / 28)
-  let bandH = ts.float32 * 1.6 + (if subtitle.len > 0: ss.float32 * 1.6 else: 0)
-  let cy = v.height / 2
-  drawRectangle(Rectangle(x: 0, y: cy - bandH / 2, width: v.width, height: bandH), withAlpha(theme.bg, 0.85 * a))
+  let (th, sh) = (lineSize(ts), lineSize(ss))
+  let bandH = snapUi(th * 1.6 + (if subtitle.len > 0: sh * 1.6 else: 0))
+  let cy = snapUi(v.height / 2)
   let rise = (1 - a) * 12
-  let ty = cy - bandH / 2 + ts.float32 * 0.3 + rise
-  text(title, Vector2(x: v.width / 2, y: ty), ts, withAlpha(color, a), Top)
-  if subtitle.len > 0:
-    text(subtitle, Vector2(x: v.width / 2, y: ty + ts.float32 * 1.25), ss, withAlpha(theme.text, a), Top)
+  let ty = cy - bandH / 2 + th * 0.3 + rise
+  overlay:
+    drawRectangle(Rectangle(x: 0, y: cy - bandH / 2, width: v.width, height: bandH), withAlpha(theme.bg, 0.85 * a))
+    text(title, Vector2(x: v.width / 2, y: ty), ts, withAlpha(color, a), Top)
+    if subtitle.len > 0:
+      text(subtitle, Vector2(x: v.width / 2, y: ty + th * 1.25), ss, withAlpha(theme.text, a), Top)
   true
 
 proc check*[T](v: Vis, label: string, got, expected: T, corner = BottomLeft): bool {.discardable.} =
