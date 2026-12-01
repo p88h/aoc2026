@@ -56,4 +56,5 @@ when isMainModule:
   test "part 1":
     check $part1(parse(sample1)) == "186276"
 
-  # @part2 – `nimble part2 1` adds the part 2 test here
+  test "part 2":
+    check $part2(parse(sample1)) == "193050"
