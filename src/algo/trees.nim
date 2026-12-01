@@ -12,7 +12,9 @@ type
     op: proc(a, b: T): T {.nimcall.}
     id: T
 
-func initFenwick*(n: int): Fenwick = Fenwick(t: newSeq[int](n + 1))
+func initFenwick*(n: int): Fenwick =
+  ## All-zero tree over 0 ..< n.
+  Fenwick(t: newSeq[int](n + 1))
 
 func initFenwick*(xs: openArray[int]): Fenwick =
   ## Built in O(n) from initial values.

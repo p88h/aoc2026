@@ -56,7 +56,9 @@ func fitGrid*(cols, rows: int, area: Rectangle, gap = 1.0, margin = 8.0, snap = 
   if snap: o = Vector2(x: o.x.round, y: o.y.round)
   gridView(cols, rows, pitch.float32, g.float32, o)
 
-func cellSize*(view: GridView): float32 {.inline.} = view.pitch - view.gap
+func cellSize*(view: GridView): float32 {.inline.} =
+  ## Side of a cell without the gap.
+  view.pitch - view.gap
 
 func bounds*(view: GridView): Rectangle =
   ## The whole grid's rectangle in scene pixels.
@@ -65,6 +67,7 @@ func bounds*(view: GridView): Rectangle =
             height: view.rows.float32 * view.pitch - view.gap)
 
 func cellRect*(view: GridView, x, y: int, inset = 0'f32): Rectangle {.inline.} =
+  ## Pixel rectangle of cell (x, y), shrunk by `inset`.
   let s = view.pitch - view.gap - 2 * inset
   Rectangle(x: view.origin.x + x.float32 * view.pitch + inset,
             y: view.origin.y + y.float32 * view.pitch + inset, width: s, height: s)
@@ -105,9 +108,11 @@ func inRange(view: GridView, p: Pos): bool {.inline.} =
 # drawStamp, FlashMap, Trail[Pos]) only visit cells in range.
 
 proc fillCell*(view: GridView, p: Pos, color: Color, inset = 0'f32) {.inline.} =
+  ## Fills one cell.
   drawRectangle(view.cellRect(p, inset), color)
 
 proc outlineCell*(view: GridView, p: Pos, color: Color, thick = 1'f32, inset = 0'f32) =
+  ## Outlines one cell.
   drawRectangleLines(view.cellRect(p, inset), thick, color)
 
 template fillRuns(view: GridView, grid: Grid, colorAt: untyped) =
@@ -230,6 +235,7 @@ type
     flashes: seq[Flash]
 
 proc initFlashMap*(w, h: int): FlashMap =
+  ## No flashes, for a w x h grid.
   FlashMap(w: w, h: h, slot: newSeq[int32](w * h))
 
 func len*(fm: FlashMap): int = fm.flashes.len
@@ -287,7 +293,9 @@ type Trail*[T] = object
   items: seq[T]
   head, count: int
 
-proc initTrail*[T](capacity: int): Trail[T] = Trail[T](items: newSeq[T](max(1, capacity)))
+proc initTrail*[T](capacity: int): Trail[T] =
+  ## An empty trail keeping the last `capacity` items.
+  Trail[T](items: newSeq[T](max(1, capacity)))
 
 func len*[T](t: Trail[T]): int = t.count
 func capacity*[T](t: Trail[T]): int = t.items.len
@@ -333,8 +341,12 @@ proc initViewport*(area: Rectangle, zoom = 1'f32, target = Vector2()): Viewport 
   Viewport(area: area, cam: Camera2D(offset: Vector2(x: area.x + area.width / 2, y: area.y + area.height / 2),
                                      target: target, zoom: zoom))
 
-func toWorld*(vp: Viewport, pt: Vector2): Vector2 = getScreenToWorld2D(pt, vp.cam)
-func toScreen*(vp: Viewport, pt: Vector2): Vector2 = getWorldToScreen2D(pt, vp.cam)
+func toWorld*(vp: Viewport, pt: Vector2): Vector2 =
+  ## World point under scene point `pt`.
+  getScreenToWorld2D(pt, vp.cam)
+func toScreen*(vp: Viewport, pt: Vector2): Vector2 =
+  ## Scene point of world point `pt`.
+  getWorldToScreen2D(pt, vp.cam)
 
 func zoom(vp: Viewport): float32 {.inline.} = (if vp.cam.zoom > 0: vp.cam.zoom else: 1)
 
@@ -353,6 +365,7 @@ proc follow*(vp: var Viewport, goal: Vector2, smoothing = 0.85'f32) =
                           y: goal.y + (vp.cam.target.y - goal.y) * smoothing)
 
 proc follow*(vp: var Viewport, view: GridView, p: Pos, smoothing = 0.85'f32) =
+  ## Follows the centre of cell `p`.
   vp.follow(view.center(p), smoothing)
 
 proc zoomTo*(vp: var Viewport, zoom: float32, smoothing = 0.85'f32) =
@@ -415,6 +428,7 @@ func fitWorld*[P](pts: openArray[P], area: Rectangle, margin = 8.0, flipY = fals
   fitWorld(x0, y0, x1, y1, area, margin, flipY, uniform)
 
 func toScreen*(w: World2D, x, y: float): Vector2 {.inline.} =
+  ## Scene point of world point (x, y).
   Vector2(x: float32(w.ox + (x - w.minX) * w.sx),
           y: float32(if w.flipY: w.oy - (y - w.minY) * w.sy else: w.oy + (y - w.minY) * w.sy))
 
@@ -422,6 +436,7 @@ func toScreen*[P](w: World2D, p: P): Vector2 {.inline.} = w.toScreen(p.x.float, 
   ## `p` has fields `x`, `y` (Pos, Vector2, named tuple).
 
 func toWorld*(w: World2D, s: Vector2): tuple[x, y: float] =
+  ## World point under scene point `s`.
   let x = w.minX + (s.x.float - w.ox) / w.sx
   let y = if w.flipY: w.minY + (w.oy - s.y.float) / w.sy else: w.minY + (s.y.float - w.oy) / w.sy
   (x, y)
@@ -432,7 +447,9 @@ func rect*(w: World2D, x0, y0, x1, y1: float): Rectangle =
   let b = w.toScreen(x1, y1)
   Rectangle(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
 
-proc drawRect*(w: World2D, x0, y0, x1, y1: float, color: Color) = drawRectangle(w.rect(x0, y0, x1, y1), color)
+proc drawRect*(w: World2D, x0, y0, x1, y1: float, color: Color) =
+  ## Fills a world box.
+  drawRectangle(w.rect(x0, y0, x1, y1), color)
 
 proc drawDot*[P](w: World2D, p: P, radius: float32, color: Color) = drawCircle(w.toScreen(p), radius, color)
   ## A dot of `radius` scene pixels at a world point.

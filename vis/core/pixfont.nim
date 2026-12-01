@@ -48,7 +48,9 @@ proc unloadPixelFont*() =
   ## Must run before closeWindow (the viewer does this).
   font = nil
 
-proc hasGlyph*(r: Rune): bool = r.int32 in pixelFont().slots
+proc hasGlyph*(r: Rune): bool =
+  ## Whether the pixel font has a glyph for `r`.
+  r.int32 in pixelFont().slots
 
 proc drawGlyph*(r: Rune, pos: Vector2, cell: float32, color: Color) =
   ## Draws `r` filling a `cell`-sized square at `pos` ('?' if missing).
@@ -59,6 +61,7 @@ proc drawGlyph*(r: Rune, pos: Vector2, cell: float32, color: Color) =
   drawTexture(f.atlas, src, Rectangle(x: pos.x, y: pos.y, width: cell, height: cell), Vector2(), 0, color)
 
 proc drawPixelText*(s: string, pos: Vector2, cell: float32, color: Color) =
+  ## `s` in the pixel font, `cell` px per character cell.
   var p = pos
   for r in s.runes:
     if r != Rune(' '): drawGlyph(r, p, cell, color)

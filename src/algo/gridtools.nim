@@ -27,6 +27,7 @@ proc regions*[T](g: Grid[T]): Regions =
     inc result.count
 
 proc areas*(r: Regions): seq[int] =
+  ## Cells per region.
   result = newSeq[int](r.count)
   for l in r.label.items: inc result[l]
 
@@ -53,6 +54,7 @@ type PrefixSum2D* = object
   s: seq[int]   # (w+1) x (h+1)
 
 proc prefixSums*(g: Grid[int]): PrefixSum2D =
+  ## 2D prefix sums of `g` for O(1) rectangle `sum`s.
   result = PrefixSum2D(w: g.w, h: g.h, s: newSeq[int]((g.w + 1) * (g.h + 1)))
   let w1 = g.w + 1
   for y in 0 ..< g.h:

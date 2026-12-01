@@ -189,9 +189,12 @@ func panX*(x, width: float): float32 = float32(clamp(x / width * 2 - 1, -1.0, 1.
 # Voices
 
 proc newSynth*(fps: int, seed = 2026'u32): Synth =
+  ## A silent synth rendering `fps` frames per second (the viewer makes `v.audio`).
   Synth(fps: fps, maxVoices: 64, master: 0.8, seed: seed or 1, gain: 1, musicVolume: 1)
 
-proc chip*(s: Synth): Chip = s.chipMode
+proc chip*(s: Synth): Chip =
+  ## The chip being emulated (Modern = none).
+  s.chipMode
 
 proc `chip=`*(s: Synth, c: Chip) =
   ## Sound like a classic chip from now on (notes already playing keep their sound).
@@ -532,6 +535,7 @@ proc sweep*(s: Synth, f0, f1: float32, dur = 0.3, vol = 0.2, wave = Triangle, pa
   s.tone(f0, dur, vol, wave, pan, envSoft, 0, f1)
 
 proc chord*(s: Synth, notes: openArray[int], dur = 0.4, vol = 0.15, wave = Triangle, env = envSoft) =
+  ## Several notes at once.
   for n in notes: s.note(n, dur, vol, wave, 0, env)
 
 proc start*(s: Synth, freq: float32, vol = 0.15, wave = Sine, pan = 0.0, env = envPad): VoiceId =
@@ -554,10 +558,12 @@ proc setFreq*(s: Synth, id: VoiceId, freq: float32, glideFrames = 1) =
   v.fmul = pow(freq / v.f, 1 / float32(v.glideLeft))
 
 proc setVolume*(s: Synth, id: VoiceId, vol: float32) =
+  ## Changes a sustained voice's volume.
   let v = s.voiceOf(id)
   if v != nil: v.volTarget = vol
 
 proc setPan*(s: Synth, id: VoiceId, pan: float) =
+  ## Moves a sustained voice in the stereo field.
   let v = s.voiceOf(id)
   if v != nil: (v.glTarget, v.grTarget) = pan(pan)
 
@@ -596,9 +602,14 @@ proc drum(s: Synth, kind: Drum, vol: float32, pan: float32, delay: int, bus = 0)
   of OpenHat:
     hit(14000, 0.1, Noise, Env(attack: 0.001, decay: 0.3, sustain: 0, release: 0.12), vol * 0.35)
 
-proc kick*(s: Synth, vol = 0.5, pan = 0.0, at = 0.0) = s.drum(Drum.Kick, vol, pan, s.delayOf(at))
-proc snare*(s: Synth, vol = 0.5, pan = 0.0, at = 0.0) = s.drum(Drum.Snare, vol, pan, s.delayOf(at))
+proc kick*(s: Synth, vol = 0.5, pan = 0.0, at = 0.0) =
+  ## Kick drum.
+  s.drum(Drum.Kick, vol, pan, s.delayOf(at))
+proc snare*(s: Synth, vol = 0.5, pan = 0.0, at = 0.0) =
+  ## Snare drum.
+  s.drum(Drum.Snare, vol, pan, s.delayOf(at))
 proc hat*(s: Synth, vol = 0.5, pan = 0.0, at = 0.0, open = false) =
+  ## Hi-hat, closed or `open`.
   s.drum(if open: Drum.OpenHat else: Drum.Hat, vol, pan, s.delayOf(at))
 
 proc thock*(s: Synth, vol = 0.25, pan = 0.0, at = 0.0, pitch = 1.0) =
@@ -645,6 +656,7 @@ proc stopTrack*(s: Synth, id: int) =
   if id in 0 ..< s.tracks.len: s.tracks[id].active = false
 
 proc stopMusic*(s: Synth) =
+  ## Stops all tracks (notes already playing ring out).
   for t in s.tracks.mitems: t.active = false
 
 proc playing*(s: Synth): bool =
@@ -781,6 +793,7 @@ proc renderFrame*(s: Synth): lent seq[int16] =
 const liveChunk = 2048  # frames per stream sub-buffer (~43ms)
 
 proc startLive*(s: Synth) =
+  ## Opens the audio device for live playback (the viewer does this).
   initAudioDevice()
   if not isAudioDeviceReady():
     traceLog(Warning, "audio device unavailable, live sound disabled")
@@ -818,6 +831,7 @@ proc clearLive*(s: Synth) =
   s.live.fifo.clear()
 
 proc closeLive*(s: Synth) =
+  ## Closes the live stream and the audio device.
   if s.live.ok:
     s.live.ok = false
     s.live.stream = nil  # unloads the stream; must happen before closeAudioDevice

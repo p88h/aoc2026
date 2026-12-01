@@ -78,6 +78,7 @@ func editTable*[T](a, b: openArray[T]): Grid[int] =
                           result[i - 1, j - 1] + ord(a[i - 1] != b[j - 1])])
 
 func editDistance*[T](a, b: openArray[T]): int =
+  ## Levenshtein distance (insertions, deletions, substitutions).
   editTable(a, b)[a.len, b.len]
 
 func editPath*[T](a, b: openArray[T], t: Grid[int]): seq[Pos] =

@@ -67,6 +67,7 @@ proc abort(r: var Recorder, why: string) =
   if fileExists(r.videoPath): moveFile(r.videoPath, r.path.changeFileExt("partial.mp4"))
 
 proc addFrame*(r: var Recorder, rgba: openArray[byte]) =
+  ## Sends one RGBA frame to ffmpeg (aborts the recording if it stops accepting).
   if not r.running: return
   try:
     if writeBuffer(r.pipe, rgba[0].unsafeAddr, rgba.len) != rgba.len:

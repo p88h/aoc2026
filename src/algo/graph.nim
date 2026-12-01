@@ -41,6 +41,7 @@ type NodeMap*[S, V] = object
     fill*: V
 
 proc initNodeMap*[S, V, G](g: G, fill: V): NodeMap[S, V] =
+  ## A map over the states of `g`, every entry `fill`: a flat array for int states (with `len(g)`), a table otherwise.
   mixin len
   when S is SomeInteger:
     result.data = newSeqWith(g.len, fill)
@@ -82,17 +83,23 @@ type
     dst: seq[int32]
     wt: seq[int]   # empty when all weights are 1
 
-func maze*(g: Grid[char], walls = {'#'}): Maze = Maze(grid: g, walls: walls)
+func maze*(g: Grid[char], walls = {'#'}): Maze =
+  ## A character grid as a graph: 4-neighbour moves between non-`walls` cells.
+  Maze(grid: g, walls: walls)
 func w*(m: Maze): int {.inline.} = m.grid.w
 func h*(m: Maze): int {.inline.} = m.grid.h
-func isOpen*(m: Maze, p: Pos): bool {.inline.} = p in m.grid and m.grid[p] notin m.walls
+func isOpen*(m: Maze, p: Pos): bool {.inline.} =
+  ## Whether `p` is on the grid and not a wall.
+  p in m.grid and m.grid[p] notin m.walls
 
 iterator adj*(m: Maze, p: Pos): Pos =
   for d in Dirs4:
     let q = p + d
     if m.isOpen(q): yield q
 
-func costGrid*(g: Grid[int]): CostGrid = CostGrid(grid: g)
+func costGrid*(g: Grid[int]): CostGrid =
+  ## An int grid as a weighted graph: entering a cell costs its value.
+  CostGrid(grid: g)
 func w*(c: CostGrid): int {.inline.} = c.grid.w
 func h*(c: CostGrid): int {.inline.} = c.grid.h
 
@@ -122,12 +129,15 @@ proc initGraph*(n: int, edges: openArray[Edge], directed = true): Graph =
     if not directed: put(e.b, e.a, e.w)
 
 func len*(g: Graph): int {.inline.} = g.off.len - 1
-func degree*(g: Graph, u: int): int {.inline.} = int(g.off[u + 1] - g.off[u])
+func degree*(g: Graph, u: int): int {.inline.} =
+  ## Number of edges out of `u`.
+  int(g.off[u + 1] - g.off[u])
 
 func neighbor*(g: Graph, u, i: int): int {.inline.} = g.dst[g.off[u] + i].int
   ## The i-th out-neighbour of u (0 ..< degree).
 
 func weight*(g: Graph, u, i: int): int {.inline.} =
+  ## Weight of the `i`-th edge out of `u`.
   if g.wt.len > 0: g.wt[g.off[u] + i] else: 1
 
 iterator adj*(g: Graph, u: int): int =
@@ -173,14 +183,21 @@ proc id*[K](ix: var Ids[K], k: K): int =
 
 func `[]`*[K](ix: Ids[K], k: K): int = ix.index[k]
 func len*[K](ix: Ids[K]): int = ix.keys.len
-func key*[K](ix: Ids[K], i: int): K = ix.keys[i]
+func key*[K](ix: Ids[K], i: int): K =
+  ## The key that got id `i`.
+  ix.keys[i]
 
 proc addEdge*[K](b: var GraphBuilder[K], x, y: K, w = 1) =
+  ## Edge between named nodes `x` and `y` (created on first use).
   b.edges.add (b.ids.id(x), b.ids.id(y), w)
 
-proc addNode*[K](b: var GraphBuilder[K], x: K): int {.discardable.} = b.ids.id(x)
+proc addNode*[K](b: var GraphBuilder[K], x: K): int {.discardable.} =
+  ## Id of the named node `x`, creating it if needed.
+  b.ids.id(x)
 
-proc build*[K](b: GraphBuilder[K], directed = true): Graph = initGraph(b.ids.len, b.edges, directed)
+proc build*[K](b: GraphBuilder[K], directed = true): Graph =
+  ## The CSR graph of everything added so far.
+  initGraph(b.ids.len, b.edges, directed)
 
 # ---------------------------------------------------------------------------
 # Searches
@@ -215,6 +232,7 @@ iterator bfsMulti*[G, S](g: G, starts: openArray[S]): Settled[S] =
         queue.add (v, u)
 
 iterator bfs*[G, S](g: G, start: S): Settled[S] =
+  ## States reachable from `start` in breadth-first order (unit costs), with distance and parent.
   for v in bfsMulti(g, [start]): yield v
 
 template dijkstraImpl(Queue: untyped) =
@@ -244,6 +262,7 @@ iterator dijkstraMulti*[G, S](g: G, starts: openArray[S]): Settled[S] =
   dijkstraImpl(BucketQueue)
 
 iterator dijkstra*[G, S](g: G, start: S): Settled[S] =
+  ## States reachable from `start`, nearest first (bucket queue: small non-negative costs).
   for v in dijkstraMulti(g, [start]): yield v
 
 iterator dijkstraHeapMulti*[G, S](g: G, starts: openArray[S]): Settled[S] =
@@ -251,6 +270,7 @@ iterator dijkstraHeapMulti*[G, S](g: G, starts: openArray[S]): Settled[S] =
   dijkstraImpl(PrioQueue)
 
 iterator dijkstraHeap*[G, S](g: G, start: S): Settled[S] =
+  ## As `dijkstra`, with a binary heap for large costs.
   for v in dijkstraHeapMulti(g, [start]): yield v
 
 iterator astar*[G, S](g: G, start: S, h: proc(s: S): int): Settled[S] =
@@ -280,12 +300,14 @@ proc treeOf[G, S](g: G): SearchTree[S] =
   SearchTree[S](dist: initNodeMap[S, int, G](g, -1), parent: initNodeMap[S, S, G](g, default(S)))
 
 proc bfsTree*[G, S](g: G, start: S): SearchTree[S] =
+  ## Distances and parents of everything reachable from `start` (see `path`).
   result = treeOf[G, S](g)
   for (u, d, p) in bfs(g, start):
     result.dist[u] = d
     result.parent[u] = p
 
 proc dijkstraTree*[G, S](g: G, start: S): SearchTree[S] =
+  ## As `bfsTree`, by Dijkstra.
   result = treeOf[G, S](g)
   for (u, d, p) in dijkstra(g, start):
     result.dist[u] = d

@@ -34,6 +34,7 @@ func latticePoints*(poly: openArray[Pos]): int =
   interiorPoints(poly) + boundaryPoints(poly)
 
 func onSegment*(p, a, b: Pos): bool =
+  ## Whether `p` lies on the segment a-b (ends included).
   cross(a, b, p) == 0 and p.x in min(a.x, b.x) .. max(a.x, b.x) and p.y in min(a.y, b.y) .. max(a.y, b.y)
 
 func segmentsIntersect*(a1, a2, b1, b2: Pos): bool =
@@ -94,18 +95,27 @@ func `+`*(a, b: Pos3): Pos3 {.inline.} = (a.x + b.x, a.y + b.y, a.z + b.z)
 func `-`*(a, b: Pos3): Pos3 {.inline.} = (a.x - b.x, a.y - b.y, a.z - b.z)
 func `*`*(a: Pos3, k: int): Pos3 {.inline.} = (a.x * k, a.y * k, a.z * k)
 func manhattan*(a, b: Pos3): int {.inline.} = abs(a.x - b.x) + abs(a.y - b.y) + abs(a.z - b.z)
-func dist2*(a, b: Pos3): int {.inline.} = (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2
-func dist2*(a, b: Pos): int {.inline.} = (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2
-func chebyshev*(a, b: Pos): int {.inline.} = max(abs(a.x - b.x), abs(a.y - b.y))
+func dist2*(a, b: Pos3): int {.inline.} =
+  ## Squared Euclidean distance.
+  (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2
+func dist2*(a, b: Pos): int {.inline.} =
+  ## Squared Euclidean distance.
+  (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2
+func chebyshev*(a, b: Pos): int {.inline.} =
+  ## King-move distance.
+  max(abs(a.x - b.x), abs(a.y - b.y))
 
 const Dirs6*: array[6, Pos3] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
 
-func parsePos3*(xs: openArray[int]): Pos3 = (xs[0], xs[1], xs[2])
+func parsePos3*(xs: openArray[int]): Pos3 =
+  ## The first three numbers as a point, e.g. `parsePos3(line.ints)`.
+  (xs[0], xs[1], xs[2])
 
 # ---------------------------------------------------------------------------
 # Grid transforms
 
 func transposed*[T](g: Grid[T]): Grid[T] =
+  ## Rows become columns.
   result = newGrid[T](g.h, g.w)
   for y in 0 ..< g.h:
     for x in 0 ..< g.w: result[y, x] = g[x, y]

@@ -76,6 +76,7 @@ type PixelPlot* = object
   tex: Texture2D
 
 proc newPixelPlot*(w, h: int, clear = Blank): PixelPlot =
+  ## A w x h plot filled with `clear`.
   result = PixelPlot(w: w, h: h, pixels: newSeq[Color](w * h))
   for c in result.pixels.mitems: c = clear
   result.tex = loadTextureFromData(result.pixels, w.int32, h.int32)

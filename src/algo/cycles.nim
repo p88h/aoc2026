@@ -27,6 +27,7 @@ proc stateAt*[S, K](start: S, n: int, step: proc(s: S): S, key: proc(s: S): K): 
   s
 
 proc stateAt*[S](start: S, n: int, step: proc(s: S): S): S =
+  ## As above, with states as their own keys.
   stateAt(start, n, step, proc(s: S): S = s)
 
 proc findCycle*[S](start: S, step: proc(s: S): S): Cycle =

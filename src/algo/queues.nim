@@ -23,6 +23,7 @@ type
 func len*[T](q: BucketQueue[T]): int {.inline.} = q.count
 
 proc push*[T](q: var BucketQueue[T], prio: int, x: T) {.inline.} =
+  ## Adds `x` with priority `prio` (not below the last popped one).
   ## Priorities must not be below the last popped one (true for Dijkstra with
   ## non-negative weights and A* with a consistent heuristic).
   assert prio >= q.cur, "BucketQueue priorities must be monotone"
@@ -39,6 +40,7 @@ proc pop*[T](q: var BucketQueue[T]): tuple[prio: int, item: T] {.inline.} =
 func len*[T](q: PrioQueue[T]): int {.inline.} = q.prio.len
 
 proc push*[T](q: var PrioQueue[T], prio: int, x: T) =
+  ## Adds `x` with priority `prio` (smallest pops first).
   var i = q.prio.len
   q.prio.add prio
   q.items.add x
@@ -70,7 +72,9 @@ proc pop*[T](q: var PrioQueue[T]): tuple[prio: int, item: T] =
   q.prio[i] = lastP
   q.items[i] = move lastX
 
-func initStamps*(n: int): Stamps = Stamps(stamp: newSeq[uint32](n), gen: 1)
+func initStamps*(n: int): Stamps =
+  ## An empty set over 0 ..< n.
+  Stamps(stamp: newSeq[uint32](n), gen: 1)
 
 proc clear*(s: var Stamps) {.inline.} =
   ## Forgets everything in O(1).

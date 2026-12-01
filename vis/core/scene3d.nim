@@ -44,6 +44,7 @@ func gridToRl*(col: SomeNumber, row: distinct SomeNumber, h: distinct SomeNumber
   Vector3(x: col.float32, y: h.float32, z: row.float32)
 
 func gridToRl*(p: Pos, h: SomeNumber = 0): Vector3 {.inline.} =
+  ## As above, for a `Pos`.
   Vector3(x: p.x.float32, y: h.float32, z: p.y.float32)
 
 # ---------------------------------------------------------------------------

@@ -15,6 +15,7 @@ type
 const eps = 1e-9
 
 proc simplex*(a: seq[seq[float]], b: seq[float], c: seq[float]): LPResult =
+  ## Maximises c·x subject to A·x <= b, x >= 0; see LPResult.
   let m = b.len
   let n = c.len
   var d = newSeq[seq[float]](m + 2)

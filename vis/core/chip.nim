@@ -57,7 +57,9 @@ var chips*: array[Chip, ChipInfo] = [
   ChipInfo(name: "Amiga · Paula", volSteps: 64, envRate: 50, noiseBits: 0, lowPass: 4900, led: 0,
            width: 0.85)]  # led: 3300 for the A500 with its power LED lit (muffled)
 
-proc info*(c: Chip): ChipInfo = chips[c]
+proc info*(c: Chip): ChipInfo =
+  ## The (tweakable) profile of `c` from `chips`.
+  chips[c]
 
 func snap(f, clock, k: float, lo, hi: int, offset = 0.0): float32 =
   ## f = clock / (k * (period + offset)) with an integer period in lo..hi.
@@ -103,7 +105,9 @@ func quantize*(x: float32, bits: int): float32 =
   let levels = float32((1 shl bits) - 1)
   round((x + 1) / 2 * levels) / levels * 2 - 1
 
-func stepStart*(phase: float32, steps: int): float32 = floor(phase * steps.float32) / steps.float32
+func stepStart*(phase: float32, steps: int): float32 =
+  ## `phase` (0..1) snapped down to one of `steps` levels.
+  floor(phase * steps.float32) / steps.float32
 
 func lfsrNext*(r: var uint32, bits: int, short = false) =
   ## One clock of a Fibonacci LFSR of `bits` (taps 0 and 1, NES/GB style; the
@@ -121,10 +125,12 @@ type
     x1, x2, y1, y2: float32
 
 func highPass*(fc: float32): OnePole =
+  ## One-pole high-pass at `fc` Hz.
   let rc = 1 / (2 * PI * fc)
   OnePole(a: rc / (rc + 1 / 48000))
 
 proc run*(f: var OnePole, x: float32): float32 {.inline.} =
+  ## Filters one sample.
   result = f.a * (f.y1 + x - f.x1)
   f.x1 = x
   f.y1 = result
@@ -138,6 +144,7 @@ func lowPass2*(fc: float32, q = 0.7071'f32): Biquad =
          a1: -2 * cos(w) / a0, a2: (1 - alpha) / a0)
 
 proc run*(f: var Biquad, x: float32): float32 {.inline.} =
+  ## Filters one sample.
   result = f.b0 * x + f.b1 * f.x1 + f.b2 * f.x2 - f.a1 * f.y1 - f.a2 * f.y2
   f.x2 = f.x1; f.x1 = x
   f.y2 = f.y1; f.y1 = result

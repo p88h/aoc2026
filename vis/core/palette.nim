@@ -32,7 +32,9 @@ func withAlpha*(c: Color, a: float32): Color =
   ## Same colour with alpha `a` (0..1, clamped).
   Color(r: c.r, g: c.g, b: c.b, a: uint8(round(clamp01(a) * 255)))
 
-func lerpColor*(a, b: Color, t: float32): Color = lerp(a, b, t)
+func lerpColor*(a, b: Color, t: float32): Color =
+  ## Per-channel blend from `a` to `b` (`t` clamped).
+  lerp(a, b, t)
 
 func approach*(cur, target: Color, rate: float32): Color =
   ## Moves `rate` (0..1) of the way to `target`; call each frame for smooth fades.

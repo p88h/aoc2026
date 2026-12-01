@@ -26,6 +26,7 @@ func less[K](a, b: K): bool {.inline.} =
   else: a < b
 
 func initRBTree*[K, V](): RBTree[K, V] =
+  ## An empty tree.
   RBTree[K, V](nodes: @[RBNode[K, V](hi: low(int))])
 
 func len*[K, V](t: RBTree[K, V]): int = (if t.nodes.len == 0: 0 else: t.nodes[t.root].size.int)
@@ -211,9 +212,11 @@ iterator nodesInOrder*[K, V](t: RBTree[K, V]): int32 =
     x = t.nodes[x].right
 
 iterator keys*[K, V](t: RBTree[K, V]): K =
+  ## Keys in order.
   for x in t.nodesInOrder: yield t.nodes[x].key
 
 iterator pairs*[K, V](t: RBTree[K, V]): (K, V) =
+  ## (key, value) in key order.
   for x in t.nodesInOrder: yield (t.nodes[x].key, t.nodes[x].val)
 
 proc kth*[K, V](t: RBTree[K, V], i: int): K =
@@ -251,6 +254,7 @@ proc lowerBound*[K, V](t: RBTree[K, V], k: K): int32 =
       x = t.nodes[x].left
 
 proc height*[K, V](t: RBTree[K, V]): int =
+  ## Longest root-to-leaf path (for checking balance).
   proc h(x: int32): int = (if x == 0: 0 else: 1 + max(h(t.nodes[x].left), h(t.nodes[x].right)))
   if t.nodes.len == 0: 0 else: h(t.root)
 

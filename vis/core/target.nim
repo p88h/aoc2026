@@ -88,6 +88,7 @@ proc `=destroy`(t: Target) =
 proc `=copy`(dest: var Target, src: Target) {.error.}
 
 proc initTarget*(width, height: int32, samples: int32 = 4): Target =
+  ## An offscreen width x height target with `samples` x MSAA (0 = none).
   result.width = width
   result.height = height
   result.resolved = loadRenderTexture(width, height)
@@ -148,7 +149,9 @@ proc readPixels*(rt: RenderTexture2D, dest: var seq[byte]) =
   glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, dest[0].addr)
   disableFramebuffer()
 
-proc readPixels*(t: Target, dest: var seq[byte]) = t.resolved.readPixels(dest)
+proc readPixels*(t: Target, dest: var seq[byte]) =
+  ## The resolved frame as RGBA bytes, top row first.
+  t.resolved.readPixels(dest)
 
 proc destRect*(t: Target, screenW, screenH: float32): Rectangle =
   ## Largest rectangle with the target's aspect ratio centred in the screen.
@@ -175,7 +178,9 @@ proc present*(t: Target, rt: RenderTexture2D, screenW, screenH: float32) =
   drawRenderBatchActive()
   enableColorBlend()
 
-proc present*(t: Target, screenW, screenH: float32) = t.present(t.resolved, screenW, screenH)
+proc present*(t: Target, screenW, screenH: float32) =
+  ## Draws the resolved frame letterboxed into a screenW x screenH window.
+  t.present(t.resolved, screenW, screenH)
 
 proc saveScreenshot*(rt: RenderTexture2D, path: string): bool =
   ## PNG of a render texture (opaque, like the video).
@@ -184,4 +189,6 @@ proc saveScreenshot*(rt: RenderTexture2D, path: string): bool =
   imageFormat(img, UncompressedR8g8b8)
   exportImage(img, path)
 
-proc saveScreenshot*(t: Target, path: string): bool = t.resolved.saveScreenshot(path)
+proc saveScreenshot*(t: Target, path: string): bool =
+  ## Saves the resolved frame as PNG.
+  t.resolved.saveScreenshot(path)

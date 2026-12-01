@@ -106,6 +106,7 @@ type Post* = object
   locs: array[uniforms.len, ShaderLocation]
 
 proc initPost*(width, height: int32): Post =
+  ## Shaders and buffers for looks and screens at the scene size (the viewer makes this).
   result.shader = loadShaderFromMemory("", shaderSrc)
   result.rt = loadRenderTexture(width, height)
   setTextureFilter(result.rt.texture, Bilinear)
@@ -143,6 +144,7 @@ proc endUi*(p: var Post, sceneFbo: uint32, width, height: int32) =
   setMatrixProjection(p.projection)
 
 proc clearUi*(p: var Post, sceneFbo: uint32, width, height: int32) =
+  ## Empties the UI layer (each frame, before drawing).
   p.beginUi()
   clearBackground(Blank)
   p.endUi(sceneFbo, width, height)

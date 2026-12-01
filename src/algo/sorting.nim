@@ -79,6 +79,7 @@ type Compressed* = object
   vals*: seq[int]
 
 func compress*(xs: openArray[int]): Compressed =
+  ## Coordinate compression of `xs`.
   result.vals = @xs
   result.vals.sort
   var k = 0

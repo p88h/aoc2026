@@ -52,7 +52,9 @@ type Affine* = tuple[a, b: int]
   ## x ↦ a·x + b (mod m) – e.g. a card shuffle step; compose and power them
   ## instead of applying them a trillion times.
 
-proc apply*(f: Affine, x, m: int): int = floorMod(mulMod(f.a, x, m) + f.b, m)
+proc apply*(f: Affine, x, m: int): int =
+  ## a·x + b mod m.
+  floorMod(mulMod(f.a, x, m) + f.b, m)
 
 proc then*(f, g: Affine, m: int): Affine =
   ## f followed by g: x ↦ g(f(x)).
@@ -142,6 +144,7 @@ func numDigits*(n: int): int =
   while n >= 10: (n = n div 10; inc result)
 
 func pow10*(k: int): int =
+  ## 10^k.
   result = 1
   for _ in 1 .. k: result *= 10
 

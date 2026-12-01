@@ -11,7 +11,9 @@ type FlowNet* = object
   to*, cap*: seq[int]  ## arc target and remaining capacity
   orig: seq[int]       ## capacity as added
 
-func initFlowNet*(n: int): FlowNet = FlowNet(arcs: newSeq[seq[int]](n))
+func initFlowNet*(n: int): FlowNet =
+  ## A network of `n` nodes and no arcs.
+  FlowNet(arcs: newSeq[seq[int]](n))
 
 func len*(f: FlowNet): int = f.arcs.len
 

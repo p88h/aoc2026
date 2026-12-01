@@ -20,6 +20,7 @@ type Hud* = object
   lines: seq[(string, string, Color)]
 
 func initHud*(corner = TopLeft, size = 22'i32, title = "", minWidth = 0'f32): Hud =
+  ## An empty panel for `corner` (`v.hud(...)` makes and draws one for you).
   Hud(corner: corner, size: size, title: title, minWidth: minWidth)
 
 func fmtValue[T](x: T): string =

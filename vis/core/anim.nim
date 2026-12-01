@@ -181,7 +181,9 @@ proc take*(p: var Pacer, frame: int): int =
   result = max(0, p.target(frame - p.origin + 1) - p.taken)
   p.taken += result
 
-func done*(p: Pacer): bool = p.total >= 0 and p.taken >= p.total
+func done*(p: Pacer): bool =
+  ## Whether all `total` steps have been handed out.
+  p.total >= 0 and p.taken >= p.total
 func progress*(p: Pacer): float32 =
   ## taken / total (0 when unbounded).
   if p.total <= 0: (if p.done: 1 else: 0) else: p.taken.float32 / p.total.float32
@@ -205,6 +207,7 @@ proc advance[T](s: var Stepper[T]) =
   s.more = not finished(s.it)
 
 proc initStepper*[T](it: iterator(): T {.closure.}): Stepper[T] =
+  ## Wraps a closure iterator; `stepper(...)` does this for inline iterator calls.
   result = Stepper[T](it: it)
   result.advance()
 
@@ -214,7 +217,9 @@ template stepper*(iterCall: untyped): untyped =
   initStepper[E](iterator(): E {.closure.} =
     for x in iterCall: yield x)
 
-func finished*[T](s: Stepper[T]): bool = not s.more
+func finished*[T](s: Stepper[T]): bool =
+  ## No events left.
+  not s.more
 func peek*[T](s: Stepper[T]): lent T = s.next
   ## The next event (only valid while not finished).
 
@@ -239,13 +244,16 @@ type
   Timeline* = object
     scenes*: seq[Act]
 
-proc scene*(tl: var Timeline, name: string, frames: int) = tl.scenes.add Act(name: name, frames: frames)
+proc scene*(tl: var Timeline, name: string, frames: int) =
+  ## Appends a scene of `frames` frames.
+  tl.scenes.add Act(name: name, frames: frames)
 
 func initTimeline*(scenes: openArray[(string, int)]): Timeline =
   ## `initTimeline({"intro": 90, "solve": 600, "outro": 120})`
   for (n, f) in scenes: result.scenes.add Act(name: n, frames: f)
 
 func total*(tl: Timeline): int =
+  ## Frames in all scenes.
   for s in tl.scenes: result += s.frames
 
 func at*(tl: Timeline, frame: int): tuple[index, local: int, t: float32] =
@@ -263,7 +271,9 @@ func at*(tl: Timeline, frame: int): tuple[index, local: int, t: float32] =
 func current*(tl: Timeline, frame: int): string =
   ## Name of the scene at `frame`.
   if tl.scenes.len > 0: tl.scenes[tl.at(frame).index].name else: ""
-func done*(tl: Timeline, frame: int): bool = frame >= tl.total
+func done*(tl: Timeline, frame: int): bool =
+  ## Whether `frame` is past the last scene.
+  frame >= tl.total
 
 func seqDone(done: bool): bool {.discardable.} = done
 

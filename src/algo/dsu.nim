@@ -9,12 +9,14 @@ type DSU* = object
   sets*: int            ## number of disjoint sets
 
 func initDSU*(n: int): DSU =
+  ## `n` singleton sets 0 ..< n.
   result = DSU(parent: newSeq[int32](n), size: newSeq[int32](n), sets: n)
   for i in 0 ..< n: (result.parent[i] = i.int32; result.size[i] = 1)
 
 func len*(d: DSU): int = d.parent.len
 
 proc find*(d: var DSU, x: int): int {.inline.} =
+  ## Representative of `x`'s set (with path compression).
   var x = x
   while d.parent[x] != x:
     d.parent[x] = d.parent[d.parent[x]]  # path halving
@@ -31,7 +33,9 @@ proc union*(d: var DSU, a, b: int): bool {.discardable.} =
   dec d.sets
   true
 
-proc same*(d: var DSU, a, b: int): bool {.inline.} = d.find(a) == d.find(b)
+proc same*(d: var DSU, a, b: int): bool {.inline.} =
+  ## Whether `a` and `b` are in one set.
+  d.find(a) == d.find(b)
 
 proc setSize*(d: var DSU, x: int): int = d.size[d.find(x)].int
   ## Size of the set containing x.

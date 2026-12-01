@@ -5,12 +5,16 @@
 
 import std/algorithm
 
-func isEmpty*(s: Slice[int]): bool {.inline.} = s.b < s.a
+func isEmpty*(s: Slice[int]): bool {.inline.} =
+  ## Whether the slice covers nothing (b < a).
+  s.b < s.a
 
 func size*(s: Slice[int]): int {.inline.} = max(0, s.b - s.a + 1)
   ## Number of integers in `s` (0 if empty).
 
-func overlaps*(a, b: Slice[int]): bool {.inline.} = a.a <= b.b and b.a <= a.b
+func overlaps*(a, b: Slice[int]): bool {.inline.} =
+  ## Whether the slices share an integer.
+  a.a <= b.b and b.a <= a.b
 
 func `*`*(a, b: Slice[int]): Slice[int] {.inline.} =
   ## Intersection (possibly empty).
@@ -38,6 +42,7 @@ func `-`*(a, b: Slice[int]): seq[Slice[int]] =
   if b.b < a.b: result.add b.b + 1 .. a.b
 
 func `-`*(xs: openArray[Slice[int]], b: Slice[int]): seq[Slice[int]] =
+  ## Every slice without `b`.
   for a in xs: result.add a - b
 
 func covers*(xs: openArray[Slice[int]], v: int): bool =

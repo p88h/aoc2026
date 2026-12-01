@@ -126,6 +126,7 @@ iterator setCoverSteps*(universe: int, sets: seq[seq[int]]): tuple[set: int, new
     yield (best, newly)
 
 proc setCover*(universe: int, sets: seq[seq[int]]): seq[int] =
+  ## Greedy set cover of 0 ..< universe: indices of the chosen sets (ln n-approximate).
   for (i, _) in setCoverSteps(universe, sets): result.add i
 
 when isMainModule:

@@ -8,7 +8,9 @@ import std/bitops
 type Bits* = object
   words*: seq[uint64]
 
-func initBits*(n: int): Bits = Bits(words: newSeq[uint64]((n + 63) shr 6))
+func initBits*(n: int): Bits =
+  ## An empty set for 0 ..< n.
+  Bits(words: newSeq[uint64]((n + 63) shr 6))
 
 func cap*(b: Bits): int = b.words.len * 64
   ## How many elements fit.
@@ -23,6 +25,7 @@ proc testAndIncl*(b: var Bits, i: int): bool {.inline.} =
   b.incl i
 
 func card*(b: Bits): int =
+  ## Number of members.
   for w in b.words: result += popCount(w)
 
 func isEmpty*(b: Bits): bool =
@@ -46,6 +49,7 @@ func `-`*(a, b: Bits): Bits =
   for i in 0 ..< a.words.len: result.words[i] = a.words[i] and not b.words[i]
 
 func intersects*(a, b: Bits): bool =
+  ## Whether the sets share a member.
   for i in 0 ..< a.words.len:
     if (a.words[i] and b.words[i]) != 0: return true
   false
@@ -61,6 +65,7 @@ func first*(b: Bits): int =
   -1
 
 iterator items*(b: Bits): int =
+  ## Members in increasing order.
   for i, w in b.words:
     var w = w
     while w != 0:

@@ -28,7 +28,9 @@ var
   uiBegin*, uiEnd*: proc()  ## switch drawing into the UI layer and back (set by the viewer)
   uiDepth: int
 
-proc pixelMode*(): bool {.inline.} = pixelScale > 1
+proc pixelMode*(): bool {.inline.} =
+  ## Whether a pixel look is active (text then uses the pixel font in the UI layer).
+  pixelScale > 1
 
 template overlay*(body: untyped) =
   ## Draws `body` into the UI layer when a pixel look is active – on top of the
@@ -262,6 +264,7 @@ proc fit*(a: AsciiRay) =
   a.rows = int((a.area.y - a.origin.y) / a.ch)
 
 proc newAsciiRay*(size: int32, width, height: float32, origin = Vector2()): AsciiRay =
+  ## A console of `size` px cells covering width x height from `origin`.
   result = AsciiRay(size: size, origin: origin, fg: RayWhite, area: Vector2(x: width, y: height))
   result.fit()
 
@@ -269,14 +272,17 @@ template synced(a: AsciiRay) =
   if a.fitFor != pixelScale: a.fit()
 
 proc cellPos*(a: AsciiRay, col, row: int): Vector2 {.inline.} =
+  ## Top-left pixel of cell (col, row).
   a.synced
   Vector2(x: snapUi(a.origin.x) + col.float32 * a.cw, y: snapUi(a.origin.y) + row.float32 * a.ch)
 
 proc cellRect*(a: AsciiRay, col, row: int, w = 1, h = 1): Rectangle =
+  ## Pixel rectangle of w x h cells from (col, row).
   let p = a.cellPos(col, row)
   Rectangle(x: p.x, y: p.y, width: w.float32 * a.cw, height: h.float32 * a.ch)
 
 proc cellAt*(a: AsciiRay, p: Vector2): (int, int) =
+  ## The cell under pixel `p`.
   a.synced
   (int((p.x - snapUi(a.origin.x)) / a.cw), int((p.y - snapUi(a.origin.y)) / a.ch))
 
@@ -289,6 +295,7 @@ proc glyph(a: AsciiRay, r: Rune, col, row: int, fg: Color) =
     drawTextCodepoint(font(a.size), r, a.cellPos(col, row), a.size.float32, fg)
 
 proc put*(a: AsciiRay, col, row: int, r: Rune, fg: Color, bg = Blank) =
+  ## One character at (col, row); box-drawing and block runes are drawn as shapes.
   a.synced
   if col < 0 or row < 0 or col >= a.cols or row >= a.rows: return
   overlay:
@@ -311,8 +318,12 @@ proc put*(a: AsciiRay, col, row: int, s: string, fg: Color, bg = Blank) =
 
 proc put*(a: AsciiRay, col, row: int, s: string) = a.put(col, row, s, a.fg)
 
-proc home*(a: AsciiRay) = (a.cx, a.cy) = (0, 0)
-proc moveTo*(a: AsciiRay, col, row: int) = (a.cx, a.cy) = (col, row)
+proc home*(a: AsciiRay) =
+  ## Cursor to (0, 0).
+  (a.cx, a.cy) = (0, 0)
+proc moveTo*(a: AsciiRay, col, row: int) =
+  ## Cursor to (col, row).
+  (a.cx, a.cy) = (col, row)
 
 proc write*(a: AsciiRay, s: string, fg: Color, bg = Blank) =
   ## Writes at the cursor and advances it, wrapping at the right edge.
@@ -329,6 +340,7 @@ proc write*(a: AsciiRay, s: string, fg: Color, bg = Blank) =
 proc write*(a: AsciiRay, s: string) = a.write(s, a.fg)
 
 proc writeln*(a: AsciiRay, s: string, fg: Color, bg = Blank) =
+  ## Writes `s` and moves the cursor to the next line.
   a.write(s, fg, bg)
   a.cx = 0
   inc a.cy
@@ -374,6 +386,7 @@ proc map*(a: AsciiRay, col, row: int, lines: openArray[string], color: proc(c: c
         if c != ' ': a.put(col + x, row + y, Rune(c), color(c))
 
 proc map*(a: AsciiRay, col, row: int, lines: openArray[string], palette: Table[char, Color], default = Gray) =
+  ## As above, colours from a palette table.
   overlay:
     for y, line in lines:
       for x, c in line:
@@ -393,6 +406,7 @@ type
     fg*: Color
 
 proc initTextBuffer*(cols, rows: int, fg = RayWhite): TextBuffer =
+  ## An empty cols x rows buffer, cursor at (0, 0).
   TextBuffer(cols: cols, rows: rows, fg: fg, cells: newSeq[TextCell](cols * rows))
 
 proc clear*(b: var TextBuffer) =
@@ -409,6 +423,7 @@ proc scroll*(b: var TextBuffer, n = 1) =
 proc `[]`*(b: TextBuffer, col, row: int): TextCell = b.cells[row * b.cols + col]
 
 proc put*(b: var TextBuffer, col, row: int, s: string, fg: Color, bg = Blank) =
+  ## Text at (col, row), clipped; the cursor stays.
   var c = col
   if row < 0 or row >= b.rows: return
   for r in s.runes:
@@ -431,6 +446,7 @@ proc writeln*(b: var TextBuffer, s: string, fg: Color) = b.write(s & "\n", fg)
 proc writeln*(b: var TextBuffer, s = "") = b.write(s & "\n", b.fg)
 
 proc draw*(a: AsciiRay, b: TextBuffer, col = 0, row = 0) =
+  ## Draws the buffer with its top-left at console cell (col, row).
   a.synced
   overlay:
     for y in 0 ..< b.rows:
@@ -447,9 +463,12 @@ type LogPanel* = object
   lines*: seq[(string, Color)]
   capacity*: int
 
-proc initLogPanel*(capacity: int): LogPanel = LogPanel(capacity: capacity)
+proc initLogPanel*(capacity: int): LogPanel =
+  ## A log keeping the last `capacity` lines.
+  LogPanel(capacity: capacity)
 
 proc add*(p: var LogPanel, s: string, color = RayWhite) =
+  ## Appends a line, dropping the oldest when full.
   p.lines.add (s, color)
   if p.lines.len > p.capacity: p.lines.delete(0)
 
