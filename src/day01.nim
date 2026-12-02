@@ -5,14 +5,9 @@ type Data* = object
   maxCount*: int
 
 proc parse*(input: string): Data =
-  var n = -1
-  for i in 0 .. input.len:
-    if i < input.len and input[i] in Digits:
-      n = max(n, 0) * 10 + ord(input[i]) - ord('0')
-    elif n >= 0:
-      inc result.counts[n]
-      result.maxCount = max(result.maxCount, result.counts[n])
-      n = -1
+  for n in input.ints:
+    inc result.counts[n]
+    result.maxCount = max(result.maxCount, result.counts[n])
 
 proc pick*(d: Data, start, step: int, k = 3): seq[int] =
   ## The first `k` IDs going through crate counts from `start` by `step`.
