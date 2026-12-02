@@ -493,6 +493,10 @@ proc spawn(s: Synth, freq, dur: float32, p: Patch, delay: int, glideTo: float32,
   v.duty = p.duty
   if v.chip != Chip.Modern:
     s.chipVoice(v, p.wave)
+    if p.wave == Pluck and v.cw != cwNative:
+      # a chip waveform standing in for the string doesn't die away by itself:
+      # fade it out like the string (most of a pluck's energy is in its first third)
+      v.env = Env(attack: 0, decay: max(0.05'f32, dur / 3), sustain: 0, release: 0.02)
   if p.wave == Pluck and v.cw == cwNative:
     # the loop period is n - 0.5 (averaging the next sample) + d (all-pass)
     let per = SampleRate / max(freq, 20)

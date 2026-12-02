@@ -247,7 +247,7 @@ proc counting(s: State, v: Vis) =
       inc keep
   s.flyers.setLen(keep)
   if s.pending > 0 and v.frame - s.lastPluck >= 5:
-    v.audio.pluck(mapNote(s.pending.float, 1, s.maxCount.float, 2, Pentatonic, 48), vol = 0.06)
+    v.audio.pluck(mapNote(s.pending.float, 1, s.maxCount.float, 2, Pentatonic, 48), vol = 0.1)
     s.lastPluck = v.frame
     s.pending = 0
   s.drawShelves()
