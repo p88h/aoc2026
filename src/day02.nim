@@ -16,9 +16,8 @@ type Data* = object
 proc parse*(input: string): Data =
   Data(program: input.strip)
 
+## execute the program, yield distances traveled
 iterator hops*(program: string): int =
-  ## How far each instruction moves the robot (it always stands on the colour of
-  ## the last instruction, starting on red).
   var prev = pattern[0]
   for c in program:
     yield dist[prev][c]
@@ -29,14 +28,10 @@ proc travel(program: string): int =
 
 proc part1*(d: Data): int = d.program.travel
 
+## The colours of the program, in reverse order to maximise distance
 proc changes*(d: Data): string =
-  ## The colours of the program, in the order going furthest uses them up.
   for i in countdown(pattern.len, 1):
     if pattern[i mod pattern.len] in d.program: result.add pattern[i mod pattern.len]
-
-proc rearranged*(d: Data): string =
-  ## The program with each colour used up in turn.
-  for c in d.changes: result.add c.repeat(d.program.count(c))
 
 proc part2*(d: Data): int =
   let changes = d.changes
@@ -52,8 +47,6 @@ when isMainModule:
     check part1(parse("vvvvvv")) == 35
 
   test "part 2":
-    check parse("rybryb").rearranged == "rrbbyy"
-    check parse("rybryb").rearranged.travel == 32
     check part2(parse("rybryb")) == 32
     check part2(parse("vrvbvg")) == 33
     check part2(parse("groovyyoyo")) == 55

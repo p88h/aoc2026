@@ -40,6 +40,10 @@ type
 
 proc colorIdx(c: char): int = pattern.find(c)
 
+proc rearranged(d: Data): string =
+  ## The program with each colour used up in turn, in the solution's `changes` order.
+  for c in d.changes: result.add c.repeat(d.program.count(c))
+
 proc tileCenter(s: State, t: int): Vector2 =
   Vector2(x: s.field.x + (float32(t mod s.cols) + 0.5) * s.cell,
           y: s.field.y + (float32(t div s.cols) + 0.5) * s.cell)
