@@ -1,5 +1,3 @@
-## Advent of Code 2026, day 3: https://adventofcode.com/2026/day/3
-
 import common, par
 
 type Data* = object
