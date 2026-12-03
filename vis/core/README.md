@@ -83,7 +83,7 @@ Components
 ----------
 
 `import vislib` brings all of them (plus `common`, raylib and std/random). `vis/vis00.nim` uses most of them on
-the demo puzzle and is the best starting point; `nimble vis 91` … `97` run one demo per component group
+the demo puzzle and is the best starting point; `nimble vis 91` … `98` run one demo per component group
 (sources in `vis/demos/`).
 
 | module | what's in it |
@@ -93,6 +93,7 @@ the demo puzzle and is the best starting point; `nimble vis 91` … `97` run one
 | `hud` | `v.hud(corner): h.stat(...); h.check("part 1", mine, part1(d))` panels, `progressBar`, `legend`, `panel`, `titleCard`, `label3D`, `v.check(label, got, expected)` |
 | `grid2d` | `fitGrid` (auto-fitted cells, no magic offsets), `drawMap`/`drawGrid`/`drawGlyphs`/`drawPoints`/`drawPath`/`drawStamp`/`highlight`, `FlashMap` (cells fading between colours, with a settled grid so cost tracks the frontier), `Trail`, `Viewport` (Camera2D follow/zoom over big worlds), `World2D` (fit huge coordinates into an area) |
 | `canvas` | `Canvas` – a persistent render texture to accumulate drawing (`c.draw: …`, `c.blit`), `PixelPlot` – CPU pixels + texture for 10^5–10^6 cells |
+| `paper` | hand-drawn grids on squared paper: `newPaper(v, view, graphPaper/engineering/blueprint)` – a supersampled sheet aligned to a `GridView` that you ink onto (`paper.ink: …`, `paper.draw()`); `Pen`s (`fineliner`, `ballpoint`, `redPen`, `pencil`, `highlighter`, `chalk`, …) with deterministic wobble, taper and grain; marks `line`/`polyline`/`arrow`/`box`/`circle`/`cross`/`tick`/`dot`/`hatch`/`scribble`/`write` (Patrick Hand handwriting), all with `upTo` for partial strokes; for grids `path`, `outline(grid, inside)` + `pen.outline`, `hatchCell(s)` (hatching on a lattice, so areas join up), `sketchMap` (char maps by hand, `sketchMarks`); `Sketch` – marks drawn one after another at pen speed (`sk.tip` for `drawPencil`) |
 | `effects` | pooled, seeded `ParticleSystem` (`emit`, `burst`), `Effects` with `pulse` rings, `shake`, `fadeInOut` |
 | `graph` | `GraphView`: nodes/edges by key or index, `forceStep` layout, `dagLayers` + `layeredLayout`, `highlight` paths, `pick`, `tween` |
 | `scene3d` | `toRl`/`gridToRl` coordinate conventions, `CameraRig` (`orbitRig`, `followRig`, keyframed `pathRig`, `fitBounds`, opt-in mouse `interact`), `Lighting` (embedded GLSL, `studio` three-point setup), **`Voxels`** – instanced boxes with per-instance colour in one draw call (100k+ is fine), `view3D`, `drawPath`/`drawAxes`/`drawBounds`, `transparentPass` |

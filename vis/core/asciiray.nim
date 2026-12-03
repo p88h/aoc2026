@@ -83,9 +83,28 @@ proc font*(size: int32): lent Font =
     fontCache[size] = f
   fontCache[size][]
 
+const handData = staticRead("../../resources/PatrickHand-Regular.ttf")
+var handCache: Table[int32, ref Font]
+
+proc handFont*(size: int32): lent Font =
+  ## Patrick Hand (OFL), a handwriting font, rasterised at `size` px (cached);
+  ## Latin-1 only. Used by paper.nim's `write`.
+  if size notin handCache:
+    let f = new Font
+    var cps: seq[int32]
+    for c in 0x20 .. 0x7E: cps.add int32(c)
+    for c in 0xA0 .. 0xFF: cps.add int32(c)
+    setTraceLogLevel(Error)
+    f[] = loadFontFromMemory(".ttf", handData.toOpenArrayByte(0, handData.high), size, cps)
+    setTraceLogLevel(Warning)
+    setTextureFilter(f[].texture, Bilinear)
+    handCache[size] = f
+  handCache[size][]
+
 proc unloadFonts*() =
   ## Must run before closeWindow (the viewer does this).
   fontCache.clear()
+  handCache.clear()
 
 proc measure*(s: string, size: int32): Vector2 =
   ## Pixel size of `s` drawn with the embedded font at `size` (the pixel font

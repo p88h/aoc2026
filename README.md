@@ -116,6 +116,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-The bundled Inconsolata font is licensed under the SIL Open Font License (resources/Inconsolata-OFL.txt).
+The bundled Inconsolata font is licensed under the SIL Open Font License (resources/Inconsolata-OFL.txt), as is
+the Patrick Hand handwriting font by Patrick Wagesreiter (resources/PatrickHand-OFL.txt).
 The bundled Unscii 8x8 pixel font (resources/unscii-8.hex, by Viznut) is in the public domain
 (resources/unscii-LICENSE.txt).
