@@ -33,35 +33,50 @@ proc trees*(d: Data): seq[(int, int)] =
     for x, ch in line:
       if ch == '#': result.add (x, y)
 
-## All rotated pairs of trees forming the top edge of a square.
-iterator rotatedFrom(d: Data, trees: seq[(int, int)], i: int): tuple[row, col, dx, dy: int] =
-  let (x1, y1) = trees[i]
-  for j in i + 1 ..< trees.len:
-    let (x2, y2) = trees[j]
-    let (dx, dy) = (x2 - x1, y2 - y1)
-    if dx > 0 and d.valid(x2 - dy, y2 + dx) and d.valid(x1 - dy, y1 + dx):
-      yield (y1, x1, dx, dy)
+## Tree columns per row, ascending.
+proc rows*(d: Data): seq[seq[int]] =
+  result = newSeq[seq[int]](d.lines.len)
+  for y, line in d.lines:
+    for x, ch in line:
+      if ch == '#': result[y].add x
 
+## All squares with corner A in row y1, A left to right. Edge A→B, then both sides turned
+## 90°: B lies right of A, at most x1 rows down (so D stays on the map) and less than
+## h - y2 to the right (so C does). For each row below, `start` keeps the first tree right
+## of the previous A – A only moves right, so the starts only move forward.
+iterator rotatedRow(d: Data, rows: seq[seq[int]], y1: int): tuple[row, col, dx, dy: int] =
+  let h = rows.len
+  var start = newSeq[int](h - y1)
+  for x1 in rows[y1]:
+    for dy in 0 .. min(h - 1 - y1, x1):
+      let y2 = y1 + dy
+      template xs: untyped = rows[y2]
+      var k = start[dy]
+      while k < xs.len and xs[k] <= max(x1, dy - 1): inc k   # B right of A, C's column >= 0
+      start[dy] = k
+      while k < xs.len and xs[k] - x1 < h - y2:
+        let dx = xs[k] - x1
+        if d.valid(xs[k] - dy, y2 + dx) and d.valid(x1 - dy, y1 + dx): yield (y1, x1, dx, dy)
+        inc k
+
+## All rotated squares, corner A in reading order.
 iterator rotated*(d: Data): tuple[row, col, dx, dy: int] =
-  let trees = d.trees
-  for i in 0 ..< trees.len:
-    for sq in d.rotatedFrom(trees, i): yield sq
-
-const nShards = 64
+  let rows = d.rows
+  for y in 0 ..< rows.len:
+    for sq in d.rotatedRow(rows, y): yield sq
 
 type Work = object
   d: ptr Data
-  trees: seq[(int, int)]
-  counts: array[nShards, int]
+  rows: seq[seq[int]]
+  counts: seq[int]
 
 proc part2*(d: Data): int =
-  # Stride to balance the work across shards
-  var w = Work(d: d.addr, trees: d.trees)
-  shards(nShards, w.addr) do (s: int, w: ptr Work):
+  # One shard per row of corner A; they're handed out in order, so the busiest (top) rows go first
+  var w = Work(d: d.addr, rows: d.rows, counts: newSeq[int](d.lines.len))
+  shards(w.rows.len, w.addr) do (y: int, w: ptr Work):
     var n = 0
-    for i in countup(s, w.trees.high, nShards):
-      for _ in w.d[].rotatedFrom(w.trees, i): inc n
-    w.counts[s] = n
+    for _ in w.d[].rotatedRow(w.rows, y): inc n
+    w.counts[y] = n
   w.counts.sum
 
 when isMainModule:
