@@ -83,6 +83,7 @@ proc width*(v: Vis): float32 {.inline.} = v.cfg.width.float32
 proc height*(v: Vis): float32 {.inline.} = v.cfg.height.float32
 proc area*(v: Vis): Rectangle = Rectangle(x: 0, y: 0, width: v.width, height: v.height)
 proc center*(v: Vis): Vector2 = Vector2(x: v.width / 2, y: v.height / 2)
+proc lookArea*(v: Vis): Rectangle = lookArea(v.look, v.width, v.height)
 proc fps*(v: Vis): int {.inline.} = v.cfg.fps.int
 proc seconds*(v: Vis, s: float): int = int(s * v.cfg.fps.float + 0.5)
   ## Frames in `s` seconds.

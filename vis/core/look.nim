@@ -33,6 +33,8 @@ type
     gamma*: float32 = 1       ## < 1 lifts the darks
     dither*: float32          ## ordered (Bayer 4x4) dither 0..1 between the two nearest colours
     grid*: float32            ## LCD pixel grid darkness 0..1
+    res*: tuple[w, h: int]    ## native screen in look pixels (0 = the whole frame): a layout hint for
+                              ## visualisations made for the look (`lookArea`), nothing is clipped.
 
   ScreenInfo* = object
     name*: string
@@ -75,7 +77,7 @@ var looks*: array[Look, LookInfo] = [
   LookInfo(name: "CGA", pixel: 5, palette: cgaPalette, black: 0.06, dither: 0.4),
   LookInfo(name: "EGA", pixel: 3, palette: egaPalette, black: 0.06, dither: 0.5),
   LookInfo(name: "NES", pixel: 4, palette: nesPalette, dither: 0.4),
-  LookInfo(name: "PICO-8", pixel: 8, palette: pico8Palette, black: 0.06, dither: 0.5),
+  LookInfo(name: "PICO-8", pixel: 8, palette: pico8Palette, black: 0.06, res: (192, 128)),
   LookInfo(name: "Atari ST", pixel: 5, colorBits: 3, black: 0.06, dither: 0.25),
   LookInfo(name: "Amiga", pixel: 4, colorBits: 4, dither: 0.5)]
 
@@ -89,6 +91,18 @@ var screens*: array[Screen, ScreenInfo] = [
 proc pixelOf*(look: Look): float32 =
   ## The look's block size, or 0 if it doesn't pixelate (text stays as is).
   if looks[look].pixel > 1: looks[look].pixel.round else: 0
+
+proc lookArea*(look: Look, width, height: float32): Rectangle =
+  ## Where a visualisation made for a look with a native resolution (`res`,
+  ## PICO-8's 192x128) should draw: centred, on the look's pixel grid; the
+  ## whole frame otherwise. The rest of the frame is still shown.
+  let li = looks[look]
+  let pixel = pixelOf(look)
+  if li.res.w <= 0 or pixel <= 0: return Rectangle(x: 0, y: 0, width: width, height: height)
+  let (cols, rows) = (floor(width / pixel), floor(height / pixel))
+  let (w, h) = (min(li.res.w.float32, cols), min(li.res.h.float32, rows))
+  Rectangle(x: floor((cols - w) / 2) * pixel, y: floor((rows - h) / 2) * pixel, width: w * pixel,
+            height: h * pixel)
 
 const shaderSrc = staticRead("../../resources/shaders/look.fs")
 
