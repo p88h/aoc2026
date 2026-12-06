@@ -53,10 +53,10 @@ proc blocks*(s: string): seq[string] =
       cur.add l
   if cur.len > 0: result.add cur.join("\n")
 
-proc ints*(s: string, signed = true): seq[int] =
-  ## All integers embedded in `s`. With `signed`, a '-' right before a number
-  ## makes it negative unless it follows a digit, so "x=-3" gives -3 but the
-  ## range "11-22" gives 11, 22.
+proc ints*(s: openArray[char], into: var seq[int], signed = true) =
+  ## Appends all integers embedded in `s` to `into`. With `signed`, a '-'
+  ## right before a number makes it negative unless it follows a digit, so
+  ## "x=-3" gives -3 but the range "11-22" gives 11, 22.
   var i = 0
   while i < s.len:
     if s[i] in Digits:
@@ -65,6 +65,23 @@ proc ints*(s: string, signed = true): seq[int] =
       while i < s.len and s[i] in Digits:
         n = n * 10 + (ord(s[i]) - ord('0'))
         inc i
-      result.add(if neg: -n else: n)
+      into.add(if neg: -n else: n)
     else:
       inc i
+
+proc ints*(s: openArray[char], signed = true): seq[int] =
+  ## All integers embedded in `s` (see the appending overload).
+  ints(s, result, signed)
+
+iterator intLines*(s: string, signed = true): seq[int] =
+  ## `ints` of each line of `s`, without splitting `s` into strings. Blank
+  ## lines yield an empty seq; a final newline doesn't add one.
+  var buf: seq[int]
+  var i = 0
+  while i < s.len:
+    var j = s.find('\n', i)
+    if j < 0: j = s.len
+    buf.setLen(0)
+    ints(s.toOpenArray(i, j - 1), buf, signed)
+    yield buf
+    i = j + 1
