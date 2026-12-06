@@ -70,15 +70,19 @@ proc sum(s: Data): int =
   for v, ok in s.seen:
     if ok: result += v
 
-## try to press each button once from the current frontier
-proc step*(s: var Data) =
-  var next: seq[int]
+proc press*(s: var Data, op: Op, next: var seq[int]) =
+  ## Presses one button on every number of the frontier; numbers not seen
+  ## before are marked and added to `next`.
   for v in s.frontier:
-    for op in s.ops:
-      let w = op.apply(v)
-      if w < Limit and not s.seen[w]:
-        s.seen[w] = true
-        next.add w
+    let w = op.apply(v)
+    if w < Limit and not s.seen[w]:
+      s.seen[w] = true
+      next.add w
+
+proc step*(s: var Data) =
+  ## One more press of each button from the current frontier.
+  var next: seq[int]
+  for op in s.ops: s.press(op, next)
   s.frontier = next
 
 proc part1*(s: var Data): int =
@@ -109,4 +113,5 @@ when isMainModule:
     check $part1(d) == "4268"
 
   test "part 2":
-    check $part2(parse(sample)) == "35332647"
+    var d = parse(sample)
+    check $part2(d) == "35332647"
