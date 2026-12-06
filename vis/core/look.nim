@@ -58,6 +58,11 @@ const
   cgaPalette* = hexes([0x000000, 0x55ffff, 0xff55ff, 0xffffff])  # mode 4, palette 1, high intensity
   egaPalette* = hexes([0x000000, 0x0000aa, 0x00aa00, 0x00aaaa, 0xaa0000, 0xaa00aa, 0xaa5500, 0xaaaaaa,
                        0x555555, 0x5555ff, 0x55ff55, 0x55ffff, 0xff5555, 0xff55ff, 0xffff55, 0xffffff])
+  ega64Palette* = (func(): seq[Color] =
+    ## all 64 colours an EGA could pick its 16 from: 2 bits per channel
+    for r in 0 .. 3:
+      for g in 0 .. 3:
+        for b in 0 .. 3: result.add Color(r: uint8(r * 0x55), g: uint8(g * 0x55), b: uint8(b * 0x55), a: 255))()
   pico8Palette* = hexes([0x000000, 0x1d2b53, 0x7e2553, 0x008751, 0xab5236, 0x5f574f, 0xc2c3c7, 0xfff1e8,
                          0xff004d, 0xffa300, 0xffec27, 0x00e436, 0x29adff, 0x83769c, 0xff77a8, 0xffccaa])
   nesPalette* = hexes([  # the common 2C02 palette, unique entries

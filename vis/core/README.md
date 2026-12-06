@@ -60,7 +60,8 @@ and the framework does the rest:
   and bigger: `measure`, `lineSize` and the console's `cols`/`rows` report the pixel sizes, so layouts
   computed from them adapt (`nimble vis 96` is a gallery built that way). Wrap custom UI in `overlay:` to
   put it in the same layer, and use `uiPx()` for line widths – features thinner than a look pixel vanish.
-  Presets are tweakable through `looks[...]` and `screens[...]` (see `vis/core/look.nim`).
+  Presets are tweakable through `looks[...]` and `screens[...]` (see `vis/core/look.nim`), e.g. a day's own
+  16 of the EGA's 64 colours: `looks[Look.EGA].palette = ...` from `ega64Palette`.
 * **ASCIIRay.** `v.term` is a text console over the scene (cell grid from the real glyph advance, box
   drawing and block characters drawn as shapes so they join up), with `put`/`write`/`writeln`/`box`/`map`;
   `TextBuffer` and `LogPanel` keep text across frames. `text(s, pos, size, color, anchor)` draws
@@ -100,7 +101,7 @@ the demo puzzle and is the best starting point; `nimble vis 91` … `98` run one
 | `asciiray` | the text console (`v.term`), `text`, `measure`, `lineSize`, `TextBuffer`, `LogPanel`, `overlay` (the UI layer of pixel looks) |
 | `audio` | the synthesizer (`v.audio`), drums, chip modes (`chip`), scales and `mapNote`/`scaleNote`/`panX` |
 | `mml` | `music(...)` / `addChannel(...)`: background music from MML strings |
-| `look` | retro looks and screens (`Look`, `Screen`, `looks[...]`, `screens[...]`, palettes `c64Palette`, `nesPalette`, …); `pixfont` is their font |
+| `look` | retro looks and screens (`Look`, `Screen`, `looks[...]`, `screens[...]`, palettes `c64Palette`, `nesPalette`, `ega64Palette`, …); `pixfont` is their font |
 
 A typical step: pace the solution, draw, report.
 
