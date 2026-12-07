@@ -46,6 +46,82 @@ const
   keyFrames = 120'f32         # the line that pins a target
   headingFrames = 60'f32
 
+# --- the solution, worked by hand ---------------------------------------------
+
+type
+  StepKind = enum Solve, Combine
+  Reduced = tuple[eq: int, factor: Rat, coef: seq[(int, Rat)], rhs: seq[Rat]]
+    ## A line with the known locations moved to the right-hand side, times `factor`.
+  Step = object
+    v: int                   ## the location worked out
+    value: seq[Rat]
+    case kind: StepKind
+    of Solve: eq: int         ## the line with `v` as its only unknown
+    of Combine: group: seq[Reduced]  ## lines whose multiples add up to `v = value`
+
+iterator worksheet(d: Data, t: int): Step =
+  ## Solving it by hand, up to location `t`: whenever a line has a single
+  ## unknown left, work it out (forwards or backwards), in `plan` order; when
+  ## none has, find the smallest group of lines that pins an unknown down
+  ## (elimination with `trace`, over the lines still open), add up the right
+  ## multiples of them to get it, and carry on. Same answers as `locate`, much
+  ## slower – it shows the work.
+  let order = d.plan(t)
+  var val = newSeq[seq[Rat]](d.names.len)  # empty: unknown
+  var unknown = newSeq[int](d.eqs.len)
+  var open = newSeq[bool](d.eqs.len)
+  var stack: seq[int]
+  for i in countdown(order.high, 0):
+    let j = order[i]
+    open[j] = true
+    unknown[j] = d.eqs[j].coef.len
+    if unknown[j] == 1: stack.add j
+  proc reduced(j: int): (seq[(int, Rat)], seq[Rat]) =
+    let e = d.eqs[j]
+    var rhs = @[e.rhs.x // 1, e.rhs.y // 1]
+    var coef: seq[(int, Rat)]
+    for (v, c) in e.coef:
+      if val[v].len == 0: coef.add (v, c // 1)
+      else:
+        for k in 0 .. 1: rhs[k] -= c * val[v][k]
+    (coef, rhs)
+  template learn(v: int, x: seq[Rat]) =
+    val[v] = x
+    for j in d.users[v]:
+      if open[j]:
+        dec unknown[j]
+        if unknown[j] == 1: stack.add j
+  while val[t].len == 0:
+    if stack.len > 0:
+      let j = stack.pop
+      if unknown[j] != 1: continue
+      let (coef, rhs) = reduced(j)
+      let (v, c) = coef[0]
+      let x = @[rhs[0] / c, rhs[1] / c]
+      open[j] = false
+      yield Step(kind: Solve, v: v, value: x, eq: j)
+      learn(v, x)
+      continue
+    var s = SparseSystem(trace: true)
+    for j in order:
+      if open[j] and unknown[j] >= 2:
+        let (coef, rhs) = reduced(j)
+        discard s.add(coef, rhs, id = j)
+    var best = -1
+    var group: seq[(int, Rat)]
+    for v in s.determinedVars:
+      let g = s.support(v)
+      if best < 0 or g.len < group.len or (g.len == group.len and v < best): (best, group) = (v, g)
+    if best < 0: break        # can't be located
+    var st = Step(kind: Combine, v: best, value: s.value(best))
+    for (j, f) in group:
+      let (coef, rhs) = reduced(j)
+      st.group.add (j, f, coef, rhs)
+    yield st
+    learn(best, st.value)
+
+# --- the worksheet ---------------------------------------------------------------
+
 type
   RowKind = enum Heading, Calc, GroupLine, GroupSum
   Piece = tuple[text: string, cancel: bool]
@@ -180,7 +256,7 @@ proc replay(s: State, lines: seq[string]) =
       let first = s.rows.len
       let groupFr = max(fastFrames, groupFrames * pow(groupDecay, groups.float32))
       case st.kind
-      of Calc:
+      of Solve:
         let fr = if groups == 0: (if g == 0: slowFrames else: 40) * pow(decay, k.float32)
                  else: 40 * pow(groupDecay, float32(groups - 1))
         var r = Row(kind: Calc, text: lines[st.eq], eq: st.eq, v: st.v, group: g,
@@ -188,7 +264,7 @@ proc replay(s: State, lines: seq[string]) =
         if d.eqs[st.eq].coef.len > 1: r.res = "= " & fmtPoint(st.value)
         s.rows.add r
         inc k
-      of Collapse:
+      of Combine:
         if groups == 0:
           s.rows.add Row(kind: Heading, group: g, frames: headingFrames,
                          text: "stuck: no line has one unknown left - add lines up so the rest cancels")
