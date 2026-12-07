@@ -24,7 +24,7 @@
 ##   marks go onto the paper, the current one is drawn live, `sk.tip` is where
 ##   the pencil is.
 
-import std/[algorithm, math, tables]
+import std/[algorithm, math, tables, unicode]
 import raylib, rlgl, raymath, viewer, asciiray, palette, grid2d
 import common
 
@@ -390,6 +390,7 @@ proc scribble*(pen: Pen, area: Rectangle, upTo = 1'f32, density = 1'f32): Vector
 proc write*(pen: Pen, s: string, pos: Vector2, size: float32, anchor = TopLeft, upTo = 1'f32): Vector2 {.discardable.} =
   ## Handwriting (Patrick Hand), each letter a little rotated and off the
   ## baseline; `upTo` writes the first letters. Returns where the next letter goes.
+  ## UTF-8, but the font has Latin-1 only (½ · × ° yes; − → ✓ no).
   if s.len == 0: return pos
   let fsize = int32(round(size * inkScale))
   let f = handFont(fsize).unsafeAddr
@@ -397,15 +398,15 @@ proc write*(pen: Pen, s: string, pos: Vector2, size: float32, anchor = TopLeft, 
   let total = measureText(f[], s, size, spacing)
   var p = anchored(pos, total, anchor)
   var r = rngFor(pen, pos.x, pos.y, size, s.len.float32)
-  let shown = int(ceil(clamp(upTo, 0, 1) * s.len.float32))
+  let shown = int(ceil(clamp(upTo, 0, 1) * s.runeLen.float32))
   if pen.blend != BlendMode.Alpha: useBlend(pen.blend)
-  for i, ch in s:
+  for i, ch in s.toRunes:
     let rot = r.between(-3, 3) * pen.wobble
     let dy = r.between(-0.035, 0.035) * size * pen.wobble
     let sc = 1 + r.between(-0.05, 0.05) * pen.wobble
     let g = $ch
     let adv = measureText(f[], g, size, 0).x
-    if i < shown and ch != ' ':
+    if i < shown and ch != Rune(' '):
       let gs = size * sc
       let org = v2(adv * sc / 2, gs / 2)
       drawText(f[], g, p + v2(adv / 2, size / 2 + dy), org, rot, gs, 0, pen.color)
@@ -818,7 +819,7 @@ proc circle*(sk: var Sketch, pen: Pen, c: Vector2, radius: float32) =
   sk.add(2 * PI * radius * 1.2, proc(t: float32): Vector2 = pen.circle(c, radius, t))
 
 proc write*(sk: var Sketch, pen: Pen, s: string, pos: Vector2, size: float32, anchor = TopLeft) =
-  sk.add(size * 1.2 * s.len.float32, proc(t: float32): Vector2 = pen.write(s, pos, size, anchor, t))
+  sk.add(size * 1.2 * s.runeLen.float32, proc(t: float32): Vector2 = pen.write(s, pos, size, anchor, t))
 
 proc path*(sk: var Sketch, pen: Pen, view: GridView, cells: seq[Pos]) =
   sk.add(view.pitch * max(1, cells.high).float32, proc(t: float32): Vector2 = pen.path(view, cells, t))
