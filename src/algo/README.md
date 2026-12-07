@@ -5,7 +5,7 @@
 | shortest paths | `graph`: `bfs`, `dijkstra` on a bucket queue (Dial; `dijkstraHeap` for huge costs), `astar`, search trees and paths, `pairwiseDistances`; `structure`: `floydWarshall`, `bellmanFord` (+ negative cycle) |
 | graph structure | `structure`: `topoLayers`, `countPaths` (DAG), `scc`, `bridges`, `eulerPath`, `kruskal`/`mst`, `maxClique`, `longestPath`, `compressMaze` (junction graph) |
 | flows | `flow`: Edmonds–Karp `augmentingPaths`/`maxFlow` (with a `limit`), `cutEdges`, `bipartiteMatching`, `minVertexCover` |
-| structures | `dsu` union-find, `queues` (`BucketQueue`, `PrioQueue`, O(1)-clear `Stamps`), `bits` bit sets, `trees` (`Fenwick`, `SegTree`), `rbtree` (ordered map with `kth`/`rank`/`lowerBound`; interval tree with `overlapping`) |
+| structures | `dsu` union-find (`WeightedDSU`: with offsets between members), `queues` (`BucketQueue`, `PrioQueue`, O(1)-clear `Stamps`), `bits` bit sets, `trees` (`Fenwick`, `SegTree`), `rbtree` (ordered map with `kth`/`rank`/`lowerBound`; interval tree with `overlapping`) |
 | ranges & order | `intervals` (merge, subtract, `remap` ranges through piecewise shifts), `search` (binary search on answers, galloping, ternary), `sorting` (`radixSort`, `compress`, `nthSmallest`/`median` selection) |
 | repetition | `cycles` (`stateAt` jumps to step 10⁹ once a state repeats, Brent's `findCycle`), `numbers.extrapolate` (polynomial through samples) |
 | DP & greedy | `dp`: `{.memo.}` pragma for recursive functions, `lcs`, `editDistance`, `lis`, `knapsack`, `heldKarp` (TSP); `greedy`: `activitySelection`, `huffman` codes, 2-approximate `vertexCoverApprox` and `tspApprox`, `setCover` |

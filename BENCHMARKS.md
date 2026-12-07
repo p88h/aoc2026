@@ -12,5 +12,5 @@ Nim: 2.4.2 (Homebrew), build flags: `-d:danger` (`nimble bench all md`)
 | 04 |  10.7 µs |  15.1 µs |  3.71 µs |  29.5 µs |
 | 05 |  0.33 µs |  1.63 µs |  0.12 ms |  0.12 ms |
 | 06 |  23.3 µs |  4.36 µs |  6.76 µs |  34.4 µs |
-| 07 |  0.16 ms |  66.8 µs |  0.42 ms |  0.64 ms |
-| **total** | | | |  0.96 ms |
+| 07 |  0.10 ms |  13.4 µs |  41.7 µs |  0.16 ms |
+| **total** | | | |  0.49 ms |

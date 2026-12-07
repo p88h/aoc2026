@@ -9,25 +9,99 @@ type
   Equation* = tuple[coef: seq[(int, int)], rhs: Pos]
   Data* = object
     names*: seq[string]
-    ids*: Table[string, int]
+    ids: Table[int, int]      # name code -> index
     eqs*: seq[Equation]
     users*: seq[seq[int]]
 
-proc id(d: var Data, name: string): int =
-  d.ids.withValue(name, i): return i[]
-  d.ids[name] = d.names.len
-  d.names.add name
+func code(s: openArray[char]): int =
+  ## A name of up to 12 capital letters as a number, 5 bits per letter.
+  for c in s: result = result shl 5 or (ord(c) - ord('A') + 1)
+
+proc index*(d: Data, name: string): int =
+  ## The index of a location, -1 if there is none of that name.
+  d.ids.getOrDefault(name.code, -1)
+
+proc name(d: var Data, s: string, p: var int): int =
+  ## The index of the name at `p` (added if new); moves `p` past it.
+  let start = p
+  while p < s.len and s[p] in {'A' .. 'Z'}: inc p
+  let c = s.toOpenArray(start, p - 1).code
+  d.ids.withValue(c, i): return i[]
+  d.ids[c] = d.names.len
+  d.names.add s[start ..< p]
   d.names.len - 1
 
-proc parse*(input: string): Data =
-  for line in common.lines(input):
-    let w = line.splitWhitespace
-    let x = result.id(w[0])
-    proc vec(s: string): Pos = (let v = s.ints; (v[0], v[1]))
-    case w[2]
-    of "at": result.eqs.add (@[(x, 1)], vec(w[3]))
-    of "between": result.eqs.add (@[(x, 2), (result.id(w[3]), -1), (result.id(w[5]), -1)], (0, 0))
-    else: result.eqs.add (@[(x, 1), (result.id(w[4]), -1)], vec(w[2]))
+proc vec(s: string, p: var int): Pos =
+  ## A pair of signed numbers at `p`, like `+17,-161`; moves `p` past it.
+  proc num(s: string, p: var int): int =
+    let neg = s[p] == '-'
+    if s[p] in {'+', '-'}: inc p
+    while p < s.len and s[p] in Digits: (result = result * 10 + ord(s[p]) - ord('0'); inc p)
+    if neg: result = -result
+  result.x = num(s, p)
+  inc p
+  result.y = num(s, p)
+
+proc imply(d: var Data) =
+  ## The coupled lines in the input come from copied points and shifted
+  ## segments. Two "between" lines whose ends are rigidly linked (by "from"
+  ## lines) have midpoints the same offset apart; two whose midpoints and one
+  ## end are linked have their other ends linked too. Adds those links as
+  ## "from" lines, so that plain propagation reaches everything.
+  var u = initWeightedDSU[Pos](d.names.len)   # offsets doubled, to stay integral
+  proc link(d: var Data, a, b: int, twice: Pos, known = false): bool =  # pos(a) - pos(b) = twice / 2
+    result = u.union(a, b, twice)
+    if result and not known and twice.x mod 2 == 0 and twice.y mod 2 == 0:
+      d.eqs.add (@[(a, 1), (b, -1)], (twice.x div 2, twice.y div 2))
+  let given = d.eqs.len
+  for i in 0 ..< given:
+    let e = d.eqs[i]
+    if e.coef.len == 2: discard d.link(e.coef[0][0], e.coef[1][0], e.rhs * 2, known = true)
+  let n = d.names.len         # pairs of roots as one key: a·n + b
+  var changed = true
+  while changed:
+    changed = false
+    var ends = initTable[int, (int, Pos)](given)         # both ends -> a midpoint
+    var midEnd = initTable[int, (int, Pos, Pos)](2 * given)  # midpoint, end -> the other end
+    for i in 0 ..< given:
+      let e = d.eqs[i]
+      if e.coef.len != 3: continue
+      let m = e.coef[0][0]
+      let (rm, om) = u.find(m)
+      let (ra, oa) = u.find(e.coef[1][0])
+      let (rb, ob) = u.find(e.coef[2][0])
+      ends.withValue(min(ra, rb) * n + max(ra, rb), other):
+        let sums = oa + ob - other[1]     # 2·((a + b) - (a' + b'))
+        if sums.x mod 2 == 0 and sums.y mod 2 == 0:
+          changed = d.link(m, other[0], (sums.x div 2, sums.y div 2)) or changed
+      do: ends[min(ra, rb) * n + max(ra, rb)] = (m, oa + ob)
+      for (rx, ox, y) in [(ra, oa, e.coef[2][0]), (rb, ob, e.coef[1][0])]:
+        midEnd.withValue(rm * n + rx, other):
+          changed = d.link(y, other[0], (om - other[1]) * 2 - (ox - other[2])) or changed
+        do: midEnd[rm * n + rx] = (y, om, ox)
+
+proc parse*(input: string, implied = true): Data =
+  ## With `implied`, also the "from" lines that follow from the input's
+  ## structure (see `imply`), after the input's own.
+  var p = 0
+  while p < input.len:
+    if input[p] notin {'A' .. 'Z'}: (inc p; continue)
+    let x = result.name(input, p)
+    p += " is ".len
+    case input[p]
+    of 'a':
+      p += "at ".len
+      result.eqs.add (@[(x, 1)], input.vec(p))
+    of 'b':
+      p += "between ".len
+      let a = result.name(input, p)
+      p += " and ".len
+      result.eqs.add (@[(x, 2), (a, -1), (result.name(input, p), -1)], (0, 0))
+    else:
+      let delta = input.vec(p)
+      p += " from ".len
+      result.eqs.add (@[(x, 1), (result.name(input, p), -1)], delta)
+  if implied: result.imply()
   result.users = newSeq[seq[int]](result.names.len)
   for i, e in result.eqs:
     for (v, _) in e.coef: result.users[v].add i
@@ -76,10 +150,31 @@ iterator resolve*(d: Data, eqs: seq[int], s: var SparseSystem): tuple[eq: int, f
 func coords*(p: seq[Rat]): string =
   p.mapIt(if it.den == 1: $it.num else: $it.toFloat).join(",")
 
+proc propagate(d: Data, order: seq[int], t: int): seq[Rat] =
+  ## Works out each line in turn from its one unknown, up to `t`; empty when
+  ## a line has more than one.
+  var val = newSeq[seq[Rat]](d.names.len)  # empty: unknown
+  for i in order:
+    let e = d.eqs[i]
+    var rhs = [e.rhs.x // 1, e.rhs.y // 1]
+    var (u, c) = (-1, 0)
+    for (v, k) in e.coef:
+      if val[v].len > 0:
+        for j in 0 .. 1: rhs[j] -= k * val[v][j]
+      elif u < 0: (u, c) = (v, k)
+      else: return
+    if u >= 0:
+      val[u] = @[rhs[0] / c, rhs[1] / c]
+      if u == t: return val[u]
+
 proc locate*(d: Data, target: string): string =
-  let t = d.ids[target]
-  var s: SparseSystem
-  for (_, fresh) in d.resolve(d.plan(t), s):
+  let t = d.index(target)
+  if t < 0: raise newException(ValueError, target & " is nowhere")
+  let order = d.plan(t)
+  let p = d.propagate(order, t)
+  if p.len > 0: return p.coords
+  var s: SparseSystem         # coupled lines left: eliminate
+  for (_, fresh) in d.resolve(order, s):
     if t in fresh: return s.value(t).coords
   raise newException(ValueError, target & " cannot be located")
 
@@ -104,7 +199,7 @@ D is between E and B
 
   test "part 2":
     ## not an official example.
-    let d = parse("""
+    const sample2 = """
 A is at 10,20
 A is +2,-4 from B
 M is at 6,30
@@ -116,5 +211,6 @@ U is between W and Y
 Z is between Y and K
 Z is between V and K
 W is +3,+3 from X
-""")
-    check $part2(d) == "1,33"
+"""
+    check $part2(parse(sample2)) == "1,33"
+    check $part2(parse(sample2, implied = false)) == "1,33"  # by elimination

@@ -246,7 +246,7 @@ proc replay(s: State, lines: seq[string]) =
   s.group = newSeqWith(d.names.len, -1)
   var val = newSeq[seq[Rat]](d.names.len)
   for g, target in s.targets:
-    let t = d.ids[target]
+    let t = d.index(target)
     s.rows.add Row(kind: Heading, group: g, frames: headingFrames,
                    text: "part " & $(g + 1) & ": find " & target &
                          " - work out every line with one unknown left")
@@ -404,11 +404,11 @@ proc layoutPages(s: State) =
       pg.ends.add sk[].len
 
 proc init*(v: Vis): State =
-  let d = parse(v.input)
+  let d = parse(v.input, implied = false)  # the coupled lines as given
   result = State(d: d, latest: -1)
   let s = result
   for t in ["SHOVEL", "X"]:
-    if t in d.ids:
+    if d.index(t) >= 0:
       try:
         s.expected[s.targets.len] = d.locate(t)
         s.targets.add t
