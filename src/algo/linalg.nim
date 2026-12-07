@@ -2,9 +2,10 @@
 ## large coefficients – round at the end), exact reduced row echelon form over
 ## rationals, 2x2 integer solutions by Cramer's rule, and the smallest
 ## non-negative integer solution of A·x = b by enumerating the free variables
-## (button-press puzzles: few unknowns beyond the rank).
+## (button-press puzzles: few unknowns beyond the rank). `SparseSystem` does
+## exact elimination incrementally for big sparse, under-determined systems.
 
-import std/[rationals, options]
+import std/[rationals, options, tables, sequtils]
 
 export rationals, options
 
@@ -115,6 +116,74 @@ proc minIntSolution*(a: seq[seq[int]], b: seq[int], upper: seq[int]): int =
   enumerate(0, 0)
   best
 
+type
+  SparseRow = object
+    coef: Table[int, Rat]
+    rhs: seq[Rat]
+  SparseSystem* = object
+    ## Exact Gauss-Jordan elimination for large sparse systems that may well
+    ## be under-determined: add equations one at a time and learn which
+    ## unknowns each one pins down, even when the others stay free (2a = b + c
+    ## and 2a = b + d give c = d with a and b unknown). Pivot rows are kept
+    ## fully reduced, so an unknown is determined exactly when its pivot row
+    ## mentions nothing else. Every equation may carry several right-hand
+    ## sides – e.g. x and y for 2D points sharing the same relations.
+    pivots: Table[int, SparseRow]
+    uses: Table[int, seq[int]]  # unknown -> pivots whose rows (may) mention it
+
+proc subtract(r: var SparseRow, f: Rat, s: SparseRow, pivot: int) =
+  ## r -= f·s, where s is the pivot row of `pivot` (dropped from r) – zeros removed.
+  r.coef.del pivot
+  for v, c in s.coef:
+    if v == pivot: continue
+    let x = r.coef.getOrDefault(v, 0 // 1) - f * c
+    if x.num == 0: r.coef.del v else: r.coef[v] = x
+  for k in 0 ..< r.rhs.len: r.rhs[k] -= f * s.rhs[k]
+
+proc add*(s: var SparseSystem, coef: openArray[(int, int)], rhs: openArray[int]): seq[int] =
+  ## Adds the equation sum(c·x[v] for (v, c) in coef) = rhs (repeated unknowns
+  ## are summed). Returns the unknowns that became determined – none if the
+  ## equation is redundant. Raises ValueError if it contradicts the system.
+  var r: SparseRow
+  for x in rhs: r.rhs.add x // 1
+  for (v, c) in coef: r.coef.mgetOrPut(v, 0 // 1) += c // 1
+  for (v, c) in r.coef.pairs.toSeq:
+    if c.num == 0: r.coef.del v
+  while true:  # reduce by the existing pivots
+    var p = -1
+    for v in r.coef.keys:
+      if v in s.pivots: (p = v; break)
+    if p < 0: break
+    r.subtract(r.coef[p], s.pivots[p], p)
+  if r.coef.len == 0:
+    for x in r.rhs:
+      if x.num != 0: raise newException(ValueError, "inconsistent equation")
+    return
+  var p = -1
+  for v in r.coef.keys: (p = v; break)
+  let inv = 1 // 1 / r.coef[p]
+  for v in r.coef.keys.toSeq: r.coef[v] = r.coef[v] * inv
+  for k in 0 ..< r.rhs.len: r.rhs[k] = r.rhs[k] * inv
+  if r.coef.len == 1: result.add p
+  for v in s.uses.getOrDefault(p):  # back-substitute; rows left with one unknown are new
+    s.pivots.withValue(v, pr):
+      if p in pr.coef:  # entries may be stale
+        pr[].subtract(pr.coef[p], r, p)
+        for u in r.coef.keys:
+          if u != p: s.uses.mgetOrPut(u, @[]).add v
+        if pr.coef.len == 1: result.add v
+  s.uses.del p  # eliminated from every other row now
+  for u in r.coef.keys: s.uses.mgetOrPut(u, @[]).add p
+  s.pivots[p] = r
+
+func determined*(s: SparseSystem, v: int): bool =
+  v in s.pivots and s.pivots[v].coef.len == 1
+
+func value*(s: SparseSystem, v: int): seq[Rat] =
+  ## The value of a determined unknown, one entry per right-hand side.
+  assert s.determined(v)
+  s.pivots[v].rhs
+
 when isMainModule:
   import std/unittest
   test "float elimination":
@@ -126,6 +195,15 @@ when isMainModule:
     check solveExact(@[@[1, 2], @[2, 4]], @[3, 6]).isNone
     check solve2(94, 22, 8400, 34, 67, 5400) == some((80, 40))   # 2024 day 13 sample
     check solve2(26, 67, 12748, 66, 21, 12176).isNone
+  test "sparse system":
+    var s: SparseSystem
+    check s.add([(0, 2), (1, -1), (2, -1)], [0, 0]).len == 0  # 2a = b + c
+    check s.add([(0, 2), (1, -1), (3, -1)], [0, 0]).len == 0  # 2a = b + d, so c = d
+    check s.add([(3, 1)], [7, 1]).len == 2                    # d = (7, 1) gives c too
+    check s.determined(2) and s.value(2) == @[7 // 1, 1 // 1]
+    check not s.determined(0) and not s.determined(1)
+    check s.add([(2, 1), (3, -1)], [0, 0]).len == 0           # redundant
+    expect ValueError: discard s.add([(2, 1)], [8, 1])
   test "min integer solution":
     # 2025 day 10 sample 1: buttons (3) (1,3) (2) (2,3) (0,2) (0,1), joltage {3,5,4,7} -> 10 presses
     let buttons = @[@[3], @[1, 3], @[2], @[2, 3], @[0, 2], @[0, 1]]

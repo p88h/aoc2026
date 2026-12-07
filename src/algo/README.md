@@ -10,7 +10,7 @@
 | repetition | `cycles` (`stateAt` jumps to step 10⁹ once a state repeats, Brent's `findCycle`), `numbers.extrapolate` (polynomial through samples) |
 | DP & greedy | `dp`: `{.memo.}` pragma for recursive functions, `lcs`, `editDistance`, `lis`, `knapsack`, `heldKarp` (TSP); `greedy`: `activitySelection`, `huffman` codes, 2-approximate `vertexCoverApprox` and `tspApprox`, `setCover` |
 | enumeration | `combinat`: `permutations` (Heap's), `combinations`, `subsets`, `fisherYates` |
-| maths | `numbers` (`egcd`, `powMod`/`invMod`, `crt` for any moduli, `Affine` maps, primes, divisors), `linalg` (`solve`, exact `rref`, `solve2`, `minIntSolution` for press-the-buttons puzzles), `lp` (`simplex`), `fft` (`convolve`, `spectrum`) |
+| maths | `numbers` (`egcd`, `powMod`/`invMod`, `crt` for any moduli, `Affine` maps, primes, divisors), `linalg` (`solve`, exact `rref`, `SparseSystem` (incremental, sparse, under-determined), `solve2`, `minIntSolution` for press-the-buttons puzzles), `lp` (`simplex`), `fft` (`convolve`, `spectrum`) |
 | geometry & grids | `geometry` (shoelace + Pick's theorem, point in polygon, segments, `convexHull`, `Pos3`, grid rotations), `gridtools` (`regions` with area/perimeter/sides, `prefixSums`, `bordered`), `strings` (KMP, Z, `period`, matching `automaton`) |
 
 **Graph searches work on anything** that defines `iterator adj(g, s): S` (or `edges(g, s): (S, int)`
