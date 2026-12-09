@@ -69,7 +69,7 @@ iterator deduce*(d: var Data, seed = 0 .. int.high, bound = 0 .. int.high): tupl
       if q in d.board and q.y in bound and not d.given[q] and not queued[q]: (queue.addLast q; queued[q] = true)
 
 const
-  Strips {.intdefine.} = 4    # threads
+  Strips {.intdefine.} = 5    # threads
   Padding {.intdefine.} = 2   # rows between strips
 
 type
@@ -377,13 +377,326 @@ proc solveByAreas*(s: var Solver): bool =
   s.open.sort(proc(a, b: Pos): int = cmp((a.y, a.x), (b.y, b.x)))
   s.solve()
 
+## Part 2 by local solutions. After `deduce` every path ends at an undecided
+## tile, and undecided tiles form areas walled in by decided ones. An area's
+## solutions only connect its own tiles to each other (its links to the
+## outside are certain already), so it can be solved against the board part 1
+## left, read only, with nothing shared: a link inside one piece closes a loop,
+## which at this point is always wrong. What a solution means for the rest is
+## which path ends it pairs up; picking one pairing per area so that all of
+## them make a single cycle is the rest, and needs no more search on the board.
+
+const Workers {.intdefine.} = 4   # threads for the areas
+
+type
+  Option* = object
+    pairs*: seq[(int32, int32)]   ## path ends (tile indices, in the area) joined through it
+    shapes*: seq[uint8]           ## the area's tiles, in order
+    count*: int                   ## local solutions with these pairs
+  Areas* = object
+    board*: Grid[uint8]           ## as part 1 left it
+    areaOf, slot: Grid[int32]     ## per tile: its area (-1: decided), and its index there
+    cells*: seq[int32]            ## the undecided tiles (flat indices), area by area
+    first*: seq[int32]            ## area `a` is cells[first[a] ..< first[a + 1]]
+    ends: seq[seq[(int32, int32)]]  # per area: its path ends, and the far end of each path
+    options*: seq[seq[Option]]
+  Local = object                  # one area's search, one per thread
+    a: int32
+    masks, linked: seq[uint8]     # linked: directions joined already, as in `ends`
+    nb: seq[array[4, int32]]      # per tile and direction: the neighbour in the area, or -1
+    parent, size: seq[int32]      # union-find over the tiles, with rollback
+    pieces: int                   # its sets
+    whole: bool                   # the only area: closing the loop is fine, as the last link
+    far: seq[int32]               # per tile: the far end of its path if that's outside, else -1
+    trail: seq[(int32, int32, int32)]  # (0: mask, 1: linked, 2: union) of tile, old value
+    queue: seq[int32]
+    queued: seq[bool]
+
+const Turn = block:                # entering a decided tile going `k`: where the path goes on (4: undecided)
+  var t: array[64, array[4, uint8]]
+  for m in 0 ..< 64:
+    for k in 0 ..< 4:
+      let s = single(m.uint8)
+      t[m][k] = if s < 0: 4'u8 else: countTrailingZeroBits(ends(s) and not (1 shl ((k + 2) mod 4))).uint8
+  t
+
+proc labelAreas*(board: Grid[uint8]): Areas =
+  ## The undecided tiles, grouped by area (in reading order of their first tile).
+  let (w, h) = (board.w, board.h)
+  result.board = board
+  result.areaOf = newGrid[int32](w, h, -1)
+  result.slot = newGrid[int32](w, h)
+  template open(j: int): bool = (let m = board.data[j]; (m and (m - 1)) != 0)
+  var stack: seq[int32]
+  for j0 in 0 ..< w * h:
+    if not open(j0) or result.areaOf.data[j0] >= 0: continue
+    let a = result.first.len.int32
+    let start = result.cells.len
+    result.first.add start.int32
+    result.areaOf.data[j0] = a
+    stack.add j0.int32
+    while stack.len > 0:
+      let j = stack.pop.int
+      let (x, y) = (j mod w, j div w)
+      result.slot.data[j] = (result.cells.len - start).int32
+      result.cells.add j.int32
+      template visit(q: int) =
+        if open(q) and result.areaOf.data[q] < 0: (result.areaOf.data[q] = a; stack.add q.int32)
+      if y > 0: visit(j - w)
+      if x < w - 1: visit(j + 1)
+      if y < h - 1: visit(j + w)
+      if x > 0: visit(j - 1)
+  let n = result.first.len
+  result.first.add result.cells.len.int32
+  result.ends.setLen n
+  result.options.setLen n
+
+func len*(w: Areas): int = w.first.len - 1
+
+func tiles*(w: Areas, a: int): seq[Pos] =
+  ## Area `a`'s tiles.
+  for j in w.cells[w.first[a] ..< w.first[a + 1]]: result.add (j.int mod w.board.w, j.int div w.board.w)
+
+proc find(l: Local, i: int32): int32 =
+  result = i
+  while l.parent[result] != result: result = l.parent[result]
+
+proc unite(l: var Local, i, j: int32): bool =
+  var (a, b) = (l.find(i), l.find(j))
+  if a == b: return l.whole and l.pieces == 1
+  if l.size[a] < l.size[b]: swap(a, b)
+  l.trail.add (2'i32, b, a)
+  l.parent[b] = a
+  l.size[a] += l.size[b]
+  dec l.pieces
+  true
+
+proc setMask(w: ptr Areas, l: var Local, i: int32, m: uint8): bool =
+  l.trail.add (0'i32, i, l.masks[i].int32)
+  l.masks[i] = m
+  if m == 0: return false
+  let e = m.allEnds and not l.linked[i].int
+  for k in 0 ..< 4:
+    let j = l.nb[i][k]              # outside: certain already
+    if (e and (1 shl k)) == 0 or j < 0: continue
+    l.trail.add (1'i32, i, l.linked[i].int32)
+    l.trail.add (1'i32, j, l.linked[j].int32)
+    l.linked[i] = l.linked[i] or (1'u8 shl k)
+    l.linked[j] = l.linked[j] or (1'u8 shl ((k + 2) mod 4))
+    if not l.unite(i, j): return false  # a loop
+  for k in 0 ..< 4:
+    let j = l.nb[i][k]
+    if j >= 0 and not l.queued[j]: (l.queued[j] = true; l.queue.add j)
+  true
+
+proc propagate(w: ptr Areas, l: var Local): bool =
+  result = true
+  while l.queue.len > 0:
+    let i = l.queue.pop
+    l.queued[i] = false
+    if not result: continue
+    var now = l.masks[i]            # the decided neighbours had their say in part 1
+    for k in 0 ..< 4:
+      let j = l.nb[i][k]
+      if j >= 0: now = now and Allow[k][l.masks[j]]
+    if now != l.masks[i] and not w.setMask(l, i, now): result = false
+
+proc undo(l: var Local, mark: int) =
+  while l.trail.len > mark:
+    let (kind, i, old) = l.trail.pop
+    case kind
+    of 0: l.masks[i] = old.uint8
+    of 1: l.linked[i] = old.uint8
+    else: (l.parent[i] = i; l.size[old] -= l.size[i]; inc l.pieces)
+
+proc solveArea(w: ptr Areas, l: var Local, a: int) =
+  ## Every solution of area `a` against the board part 1 left, by the path ends it pairs.
+  let base = w.first[a].int
+  let n = w.first[a + 1] - base
+  template cell(i: int): int32 = w.cells[base + i]
+  l.a = a.int32
+  let bw = w.board.w
+  let delta = [-bw, 1, bw, -1]
+  l.masks.setLen n
+  l.linked.setLen n
+  l.parent.setLen n
+  l.size.setLen n
+  l.far.setLen n
+  l.nb.setLen n
+  l.queued.setLen n
+  l.trail.setLen 0
+  l.queue.setLen 0
+  l.pieces = n
+  l.whole = w[].len == 1
+  for i in 0 ..< n:
+    l.masks[i] = w.board.data[cell(i)]
+    l.parent[i] = i.int32
+    l.size[i] = 1
+    l.far[i] = -1
+    l.queued[i] = false
+    let j = cell(i).int
+    let (x, y) = (j mod bw, j div bw)
+    let inside = [y > 0, x < bw - 1, y < w.board.h - 1, x > 0]
+    for k in 0 ..< 4:
+      l.nb[i][k] = if inside[k] and w.areaOf.data[j + delta[k]] == a: w.slot.data[j + delta[k]] else: -1
+  for i in 0 ..< n:                 # the paths that are there: each ends in some area
+    let e = l.masks[i].allEnds      # one certain end at most, or it'd be decided
+    l.linked[i] = e.uint8
+    if e == 0: continue
+    var k = countTrailingZeroBits(e)
+    var j = cell(i).int
+    while true:                     # along the decided tiles
+      j += delta[k]
+      let next = Turn[w.board.data[j]][k]
+      if next == 4: break
+      k = next.int
+    if w.areaOf.data[j] != a: l.far[i] = j.int32
+    elif w.slot.data[j] > i: discard l.unite(i.int32, w.slot.data[j])
+  l.trail.setLen 0
+  for i in 0 ..< n:
+    if l.far[i] >= 0: w.ends[a].add (cell(i), l.far[i])
+  # depth first over the tiles in order
+  type Frame = tuple[i: int, left: uint8, mark: int]
+  var stack: seq[Frame]
+  var ok = true                     # (part 1 left the board stable)
+  var i = 0
+  while true:
+    if ok:
+      while i < n and countSetBits(l.masks[i]) < 2: inc i
+      if i == n:                    # a solution: which ends it pairs up
+        var pairs: seq[(int32, int32)]
+        var first = newSeq[int32](n)
+        for j in 0 ..< n: first[j] = -1
+        for j in 0 ..< n:
+          if l.far[j] < 0: continue
+          let r = l.find(j.int32)
+          let t = cell(j)
+          if first[r] < 0: first[r] = t
+          else: pairs.add (min(first[r], t), max(first[r], t))
+        pairs.sort
+        var found = false
+        for o in w.options[a].mitems:
+          if o.pairs == pairs: (inc o.count; found = true; break)
+        if not found: w.options[a].add Option(pairs: pairs, shapes: l.masks, count: 1)
+      else:
+        stack.add (i, l.masks[i], l.trail.len)
+    while true:                     # the next guess
+      if stack.len == 0: return
+      l.undo(stack[^1].mark)
+      let left = stack[^1].left
+      if left == 0: (discard stack.pop; continue)
+      let shape = left and (not left + 1)
+      stack[^1].left = left xor shape
+      i = stack[^1].i
+      ok = w.setMask(l, i.int32, shape) and w.propagate(l)
+      if not ok: l.queue.setLen 0
+      break
+
+proc solveAreas*(w: var Areas) =
+  ## Every area on its own, `Workers` threads taking every `Workers`th.
+  shards(Workers, w.addr) do (t: int, w: ptr Areas):
+    var l: Local
+    var a = t
+    while a < w[].len:
+      w.solveArea(l, a)
+      a += Workers
+
+type Pairing = object            # union-find over the path ends, with rollback
+  parent, size: seq[int32]
+  trail: seq[(int32, int32)]
+  joins, needed: int             # all of them close the one loop, the last one
+
+proc find(u: Pairing, i: int32): int32 =
+  result = i
+  while u.parent[result] != result: result = u.parent[result]
+
+proc join(u: var Pairing, i, j: int32): bool =
+  ## Joins two path ends; false if that closes a loop before the last join.
+  inc u.joins
+  var (a, b) = (u.find(i), u.find(j))
+  if a == b: return u.joins == u.needed
+  if u.size[a] < u.size[b]: swap(a, b)
+  u.trail.add (b, a)
+  u.parent[b] = a
+  u.size[a] += u.size[b]
+  true
+
+proc undo(u: var Pairing, mark, joins: int) =
+  while u.trail.len > mark:
+    let (b, a) = u.trail.pop
+    u.parent[b] = b
+    u.size[a] -= u.size[b]
+  u.joins = joins
+
+proc fits(u: var Pairing, pairs: seq[(int32, int32)]): bool =
+  ## Joins `pairs` if none closes a loop too early.
+  let (mark, joins) = (u.trail.len, u.joins)
+  for (i, j) in pairs:
+    if not u.join(i, j): (u.undo(mark, joins); return false)
+  true
+
+proc pick(u: var Pairing, w: Areas, left: seq[int], chosen: var seq[int]): bool =
+  ## Options for the areas `left` that close the one loop.
+  var left = left
+  var changed = true
+  while changed:                 # areas with a single option that still fits take it
+    changed = false
+    var keep: seq[int]
+    for a in left:
+      var fit, n = 0
+      for k, o in w.options[a]:
+        let (mark, joins) = (u.trail.len, u.joins)
+        if u.fits(o.pairs): (inc n; fit = k; u.undo(mark, joins))
+        if n > 1: break
+      if n == 0: return false
+      if n == 1: (chosen[a] = fit; discard u.fits(w.options[a][fit].pairs); changed = true)
+      else: keep.add a
+    left = keep
+  if left.len == 0: return true
+  let a = left[0]                # guess, then the rest
+  for k, o in w.options[a]:
+    let (mark, joins) = (u.trail.len, u.joins)
+    let saved = chosen
+    if u.fits(o.pairs):
+      chosen[a] = k
+      if u.pick(w, left[1 .. ^1], chosen): return true
+    u.undo(mark, joins)
+    chosen = saved
+  false
+
+proc combine*(w: var Areas): bool =
+  ## Picks one option per area so that all paths make a single loop, and puts it on the board.
+  for a in 0 ..< w.len:
+    if w.options[a].len == 0: return false
+  var n = 0'i32                  # the path ends get numbers (in `slot`, done with)
+  for a in 0 ..< w.len:
+    for (t, f) in w.ends[a]: (w.slot.data[t] = n; inc n)
+  var u = Pairing(parent: toSeq(0'i32 ..< n), size: newSeqWith(n, 1'i32), needed: n)
+  for a in 0 ..< w.len:    # the paths there are
+    for (t, f) in w.ends[a]:
+      let (i, j) = (w.slot.data[t], w.slot.data[f])
+      if i < j and not u.join(i, j): return false
+    for o in w.options[a].mitems:
+      for p in o.pairs.mitems: p = (w.slot.data[p[0]], w.slot.data[p[1]])
+  var chosen = newSeq[int](w.len)
+  if not u.pick(w, toSeq(0 ..< w.len), chosen): return false
+  for a in 0 ..< w.len:
+    for i, j in w.cells[w.first[a] ..< w.first[a + 1]]: w.board.data[j] = w.options[a][chosen[a]].shapes[i]
+  true
+
 proc part1*(d: var Data): int =
   d.stabilize
   d.deduced = true
   d.printTime
 
 proc part2*(d: Data): int =
-  var s = initSolver(d)
+  var e = d
+  if not e.deduced:
+    for _ in e.deduce: discard
+  var w = labelAreas(e.board)
+  w.solveAreas()
+  if w.combine(): return Data(board: w.board).printTime
+  var s = initSolver(e)            # no area solves on its own (a single area, say): search it all
   doAssert s.solveByAreas(), "no single loop"
   s.d.printTime
 
@@ -465,6 +778,15 @@ L...#...-.
       check serial.solve()
       check split.solveByAreas()
       check split.d.board == serial.d.board
+
+  test "local solutions":
+    for sample in [sample1, sample3]:
+      var s = initSolver(parse(sample))
+      check s.solveByAreas()
+      var w = labelAreas(initSolver(parse(sample)).d.board)
+      w.solveAreas()
+      check w.combine()
+      check w.board == s.d.board
 
   test "part 2 after part 1":
     for (sample, expected) in [(sample1, "662985"), (sample3, "2663193")]:
