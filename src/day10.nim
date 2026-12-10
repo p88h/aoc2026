@@ -24,6 +24,7 @@ proc part1*(d: Data): int =
 
 type
   Fleet* = object
+    cells*: seq[seq[Pos]]             ## robot -> cell -> tile
     moves*: seq[seq[array[4, int]]]   ## robot -> cell -> cell after Up/Right/Down/Left
     exit*: seq[seq[int]]              ## robot -> cell -> distance to its shelter
     radix*: seq[int]                  ## place value of each robot in a packed state
@@ -79,6 +80,7 @@ proc initFleet*(g: Grid[char]): tuple[f: Fleet, start: State] =
       var moves = newSeq[array[4, int]](cells.len)
       for i, q in cells:
         for k, dir in Dirs4: moves[i][k] = (if m.isOpen(q + dir): local[q + dir] else: i)
+      result.f.cells.add(cells)
       result.f.moves.add(moves)
       result.f.exit.add(cells.mapIt(dist[it]))
       result.f.radix.add(place)
@@ -88,14 +90,22 @@ proc initFleet*(g: Grid[char]): tuple[f: Fleet, start: State] =
     for a in 0 ..< n:
       for b in a + 1 ..< n: result.f.duos.add((a, b, result.f.duoDist(a, b)))
 
+## The A* over the group's states, as it settles them, up to the goal (all
+## robots on shelters). With 1-2 robots the states are ints, kept in flat arrays.
+iterator search*(f: Fleet, start: State): tuple[s: State, d: int, parent: State] =
+  if f.duos.len == 0:
+    for (s, d, p) in astar(f, start.k, proc(s: int): int = f.remaining(State(k: s))):
+      yield (State(k: s), d, State(k: p))
+      if f.remaining(State(k: s)) == 0: break
+  else:
+    for (s, d, p) in astar(f, start, proc(s: State): int = f.remaining(s)):
+      yield (s, d, p)
+      if f.remaining(s) == 0: break
+
 proc broadcast*(g: Grid[char]): int =
   let (f, start) = initFleet(g)
-  if f.duos.len == 0:
-    for (s, d, _) in astar(f, start.k, proc(s: int): int = f.remaining(State(k: s))):
-      if f.remaining(State(k: s)) == 0: return d
-  else:
-    for (s, d, _) in astar(f, start, proc(s: State): int = f.remaining(s)):
-      if f.remaining(s) == 0: return d
+  for (s, d, _) in f.search(start):
+    if f.remaining(s) == 0: return d
   -1
 
 type Work = object
