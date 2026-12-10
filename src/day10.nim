@@ -1,4 +1,4 @@
-import common
+import common, par
 
 type Data* = object
   mazes*: seq[Grid[char]]
@@ -24,46 +24,45 @@ proc part1*(d: Data): int =
 
 type
   Fleet* = object
-    maze*: Maze
-    exit*: Grid[int]          ## distance to the shelter
-    local*: Grid[int]         ## a tile's index within its compartment
-    cells*: seq[seq[Pos]]     ## robot -> the tiles of its compartment
-    radix*: seq[int]          ## place value of each robot in a packed state
+    moves*: seq[seq[array[4, int]]]   ## robot -> cell -> cell after Up/Right/Down/Left
+    exit*: seq[seq[int]]              ## robot -> cell -> distance to its shelter
+    radix*: seq[int]                  ## place value of each robot in a packed state
   State* = object
-    k*: int                   ## packed positions (wrapped: hashed, not array-indexed)
+    k*: int                           ## packed cells (wrapped: hashed, not array-indexed)
 
 func hash*(s: State): Hash = hash(s.k)
 
 proc initFleet*(g: Grid[char]): tuple[f: Fleet, start: State] =
-  var f = Fleet(maze: maze(g), exit: exitDist(g), local: newGrid[int](g.w, g.h))
+  let m = maze(g)
+  let dist = exitDist(g)
+  var local = newGrid[int](g.w, g.h)  # a tile's cell index within its compartment
   var place = 1
   for p, c in g:
     if c == '@':
-      let cells = reachable(f.maze, p)  # BFS order: the start is cell 0, so packs to 0
-      for i, q in cells: f.local[q] = i
-      f.cells.add(cells)
-      f.radix.add(place)
+      let cells = reachable(m, p)     # BFS order: the start is cell 0, so packs to 0
+      for i, q in cells: local[q] = i
+      var moves = newSeq[array[4, int]](cells.len)
+      for i, q in cells:
+        for k, dir in Dirs4: moves[i][k] = (if m.isOpen(q + dir): local[q + dir] else: i)
+      result.f.moves.add(moves)
+      result.f.exit.add(cells.mapIt(dist[it]))
+      result.f.radix.add(place)
       place *= cells.len
-  (f, State())
 
-func pos*(f: Fleet, s: State, r: int): Pos =
-  f.cells[r][s.k div f.radix[r] mod f.cells[r].len]
+func cell*(f: Fleet, s: State, r: int): int = s.k div f.radix[r] mod f.moves[r].len
 
-## Broadcast one instruction to every robot; robots facing a wall stay put.
-func move*(f: Fleet, s: State, dir: Pos): State =
-  for r in 0 ..< f.cells.len:
-    let p = f.pos(s, r)
-    let q = if f.maze.isOpen(p + dir): p + dir else: p
-    result.k += f.local[q] * f.radix[r]
+## Broadcast instruction `k` (index into Dirs4) to every robot; robots facing a wall stay put.
+func move*(f: Fleet, s: State, k: int): State =
+  for r in 0 ..< f.radix.len: result.k += f.moves[r][f.cell(s, r)][k] * f.radix[r]
 
 iterator adj*(f: Fleet, s: State): State =
-  for dir in Dirs4:
-    let t = f.move(s, dir)
+  for k in 0 ..< 4:
+    let t = f.move(s, k)
     if t != s: yield t
 
 ## Lower bound on the instructions left: the robot furthest from its shelter.
 func remaining*(f: Fleet, s: State): int =
-  for r in 0 ..< f.cells.len: result = max(result, f.exit[f.pos(s, r)])
+  for r in 0 ..< f.radix.len: result = max(result, f.exit[r][f.cell(s, r)])
 
 proc broadcast*(g: Grid[char]): int =
   let (f, start) = initFleet(g)
@@ -71,9 +70,15 @@ proc broadcast*(g: Grid[char]): int =
     if f.remaining(s) == 0: return d
   -1
 
+type Work = object
+  d: ptr Data
+  steps: seq[int]             ## per maze
+
 proc part2*(d: Data): int =
-  result = 1
-  for g in d.mazes: result *= broadcast(g)
+  var w = Work(d: d.addr, steps: newSeq[int](d.mazes.len))
+  shards(d.mazes.len, w.addr) do (i: int, w: ptr Work):
+    w.steps[i] = broadcast(w.d.mazes[i])
+  w.steps.prod
 
 when isMainModule:
   import std/unittest

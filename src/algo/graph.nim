@@ -61,6 +61,17 @@ proc `[]=`*[S, V](m: var NodeMap[S, V], s: S, v: V) {.inline.} =
   elif S is Pos: m.data[s[1] * m.w + s[0]] = v
   else: m.tab[s] = v
 
+proc slot[S, V](m: var NodeMap[S, V], s: S): var V {.inline.} =
+  when S is SomeInteger: m.data[s]
+  elif S is Pos: m.data[s[1] * m.w + s[0]]
+  else: m.tab.mgetOrPut(s, m.fill)
+
+proc lower*[S, V](m: var NodeMap[S, V], s: S, v: V): bool {.inline.} =
+  ## Set `s` to `v` if that's below its current value (one lookup); whether it was.
+  let x = addr(m.slot(s))
+  result = v < x[]
+  if result: x[] = v
+
 # ---------------------------------------------------------------------------
 # Ready-made graphs
 
@@ -273,28 +284,25 @@ iterator dijkstraHeap*[G, S](g: G, start: S): Settled[S] =
   ## As `dijkstra`, with a binary heap for large costs.
   for v in dijkstraHeapMulti(g, [start]): yield v
 
-iterator astar*[G, S](g: G, start: S, h: proc(s: S): int): Settled[S] =
+iterator astar*[G, S](g: G, start: S, h: proc(s: S): int {.gcsafe.}): Settled[S] =
   ## A*: like Dijkstra but expands states in order of dist + h(state), where
   ## h never overestimates the remaining cost and is consistent (manhattan
   ## distance on grids). Stop at the goal with `break`.
+  ## Consistency means a settled state never improves, so queue entries carry
+  ## their distance and an entry is stale iff it's above the best known one.
   mixin edges
   var dist = initNodeMap[S, int, G](g, high(int))
-  var done = initNodeMap[S, bool, G](g, false)
-  var q: BucketQueue[(S, S)]
+  var q: BucketQueue[(S, S, int)]
   dist[start] = 0
-  q.push(h(start), (start, start))
+  q.push(h(start), (start, start, 0))
   while q.len > 0:
-    let (_, e) = q.pop
-    let (u, p) = e
-    if done[u]: continue
-    done[u] = true
-    let d = dist[u]
+    let (_, e) = q.pop()
+    let (u, p, d) = e
+    if d > dist[u]: continue  # stale entry
     yield (u, d, p)
     for (v, w) in g.edges(u):
       let nd = d + w
-      if nd < dist[v]:
-        dist[v] = nd
-        q.push(nd + h(v), (v, u))
+      if dist.lower(v, nd): q.push(nd + h(v), (v, u, nd))
 
 proc treeOf[G, S](g: G): SearchTree[S] =
   SearchTree[S](dist: initNodeMap[S, int, G](g, -1), parent: initNodeMap[S, S, G](g, default(S)))
