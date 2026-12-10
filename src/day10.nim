@@ -27,10 +27,45 @@ type
     moves*: seq[seq[array[4, int]]]   ## robot -> cell -> cell after Up/Right/Down/Left
     exit*: seq[seq[int]]              ## robot -> cell -> distance to its shelter
     radix*: seq[int]                  ## place value of each robot in a packed state
+    duos*: seq[tuple[a, b: int, dist: seq[int]]]  ## exact distances of robot pairs (3+ robots)
   State* = object
     k*: int                           ## packed cells (wrapped: hashed, not array-indexed)
 
 func hash*(s: State): Hash = hash(s.k)
+
+## The number of packed states: few enough with 1-2 robots to search with flat arrays (int states).
+func len*(f: Fleet): int = f.radix[^1] * f.moves[^1].len
+
+func cell*(f: Fleet, s: State, r: int): int = s.k div f.radix[r] mod f.moves[r].len
+
+## Broadcast instruction `k` (index into Dirs4) to every robot; robots facing a wall stay put.
+func move*(f: Fleet, s: State, k: int): State =
+  for r in 0 ..< f.radix.len: result.k += f.moves[r][f.cell(s, r)][k] * f.radix[r]
+
+iterator adj*(f: Fleet, s: State): State =
+  for k in 0 ..< 4:
+    let t = f.move(s, k)
+    if t != s: yield t
+
+iterator adj*(f: Fleet, s: int): int =
+  for t in f.adj(State(k: s)): yield t.k
+
+## Lower bound on the instructions left: the slowest robot, or pair of robots.
+func remaining*(f: Fleet, s: State): int =
+  for r in 0 ..< f.radix.len: result = max(result, f.exit[r][f.cell(s, r)])
+  for (a, b, dist) in f.duos: result = max(result, dist[f.cell(s, a) + f.cell(s, b) * f.moves[a].len])
+
+## Instructions robots `a` and `b` alone need to both reach shelter, for every
+## pair state cell(a) + cell(b) * cells(a): a BFS back from the goals.
+proc duoDist(f: Fleet, a, b: int): seq[int] =
+  let duo = Fleet(moves: @[f.moves[a], f.moves[b]], exit: @[f.exit[a], f.exit[b]], radix: @[1, f.moves[a].len])
+  var back: seq[Edge]
+  var goals: seq[int]
+  for s in 0 ..< duo.len:
+    if duo.remaining(State(k: s)) == 0: goals.add(s)
+    for t in duo.adj(s): back.add((t, s, 1))
+  result = newSeq[int](duo.len)       # 0 (still a lower bound) where the goal is out of reach
+  for (s, d, _) in bfsMulti(initGraph(duo.len, back), goals): result[s] = d
 
 proc initFleet*(g: Grid[char]): tuple[f: Fleet, start: State] =
   let m = maze(g)
@@ -48,26 +83,19 @@ proc initFleet*(g: Grid[char]): tuple[f: Fleet, start: State] =
       result.f.exit.add(cells.mapIt(dist[it]))
       result.f.radix.add(place)
       place *= cells.len
-
-func cell*(f: Fleet, s: State, r: int): int = s.k div f.radix[r] mod f.moves[r].len
-
-## Broadcast instruction `k` (index into Dirs4) to every robot; robots facing a wall stay put.
-func move*(f: Fleet, s: State, k: int): State =
-  for r in 0 ..< f.radix.len: result.k += f.moves[r][f.cell(s, r)][k] * f.radix[r]
-
-iterator adj*(f: Fleet, s: State): State =
-  for k in 0 ..< 4:
-    let t = f.move(s, k)
-    if t != s: yield t
-
-## Lower bound on the instructions left: the robot furthest from its shelter.
-func remaining*(f: Fleet, s: State): int =
-  for r in 0 ..< f.radix.len: result = max(result, f.exit[r][f.cell(s, r)])
+  let n = result.f.radix.len
+  if n >= 3:
+    for a in 0 ..< n:
+      for b in a + 1 ..< n: result.f.duos.add((a, b, result.f.duoDist(a, b)))
 
 proc broadcast*(g: Grid[char]): int =
   let (f, start) = initFleet(g)
-  for (s, d, _) in astar(f, start, proc(s: State): int = f.remaining(s)):
-    if f.remaining(s) == 0: return d
+  if f.duos.len == 0:
+    for (s, d, _) in astar(f, start.k, proc(s: int): int = f.remaining(State(k: s))):
+      if f.remaining(State(k: s)) == 0: return d
+  else:
+    for (s, d, _) in astar(f, start, proc(s: State): int = f.remaining(s)):
+      if f.remaining(s) == 0: return d
   -1
 
 type Work = object
