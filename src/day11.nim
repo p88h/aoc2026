@@ -62,40 +62,47 @@ proc merge(f, g: seq[Piece], into: var seq[Piece]) =
     if inF and f[i].r.b == e: inc(i)
     if inG and g[j].r.b == e: inc(j)
 
-## How many inputs land on each value after the whole program. Inputs further
-## than Σ|c| + 2026 from zero can't reach 2026 (each op moves a value by at most
-## |c|, up to sign), so start from that range, each value counted once. Each op
+## How many inputs land on each value, op by op. Inputs further than
+## Σ|c| + 2026 from zero can't reach 2026 (each op moves a value by at most |c|,
+## up to sign), so it starts from that range, each value counted once. Each op
 ## splits the pieces at its guard: the part it runs on gets translated (same
 ## order) or reflected (reversed order) and summed into the part it skips.
-proc forward*(d: Data): seq[Piece] =
+type Folding* = object
+  pieces*: seq[Piece]                 ## the counts so far
+  skip*, run*: seq[Piece]             ## the last op: the part it skipped, the part it moved (where it landed)
+  next: seq[Piece]
+
+proc initFolding*(d: Data): Folding =
   var bound = 2026
   for op in d.ops: bound += abs(op.c)
-  result = @[(-bound .. bound, 1)]
-  var skip, run, next: seq[Piece]
-  for op in d.ops:
-    skip.setLen(0)
-    run.setLen(0)
-    next.setLen(0)
-    for (r, n) in result:
-      var t = r                               # the part of r the op runs on
-      case op.cmp
-      of '<':
-        skip.emit(max(r.a, op.y) .. r.b, n)
-        t.b = min(r.b, op.y - 1)
-      of '>':
-        skip.emit(r.a .. min(r.b, op.y), n)
-        t.a = max(r.a, op.y + 1)
-      else: discard
-      if t.a <= t.b: run.add(((op.sign * t.a + op.c) .. (op.sign * t.b + op.c), n))
-    if op.sign < 0:
-      run.reverse()
-      for p in run.mitems: swap(p.r.a, p.r.b)
-    merge(skip, run, next)
-    swap(result, next)
+  Folding(pieces: @[(-bound .. bound, 1)])
+
+proc step*(f: var Folding, op: Op) =
+  f.skip.setLen(0)
+  f.run.setLen(0)
+  f.next.setLen(0)
+  for (r, n) in f.pieces:
+    var t = r                               # the part of r the op runs on
+    case op.cmp
+    of '<':
+      f.skip.emit(max(r.a, op.y) .. r.b, n)
+      t.b = min(r.b, op.y - 1)
+    of '>':
+      f.skip.emit(r.a .. min(r.b, op.y), n)
+      t.a = max(r.a, op.y + 1)
+    else: discard
+    if t.a <= t.b: f.run.add(((op.sign * t.a + op.c) .. (op.sign * t.b + op.c), n))
+  if op.sign < 0:
+    f.run.reverse()
+    for p in f.run.mitems: swap(p.r.a, p.r.b)
+  merge(f.skip, f.run, f.next)
+  swap(f.pieces, f.next)
 
 ## The number of inputs that end up at item 2026.
 proc part2*(d: Data): int =
-  for p in d.forward():
+  var f = initFolding(d)
+  for op in d.ops: f.step(op)
+  for p in f.pieces:
     if 2026 in p.r: return p.n
 
 when isMainModule:
