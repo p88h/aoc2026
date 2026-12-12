@@ -87,7 +87,7 @@ iterator worksheet(d: Data, t: int): Step =
     (coef, rhs)
   template learn(v: int, x: seq[Rat]) =
     val[v] = x
-    for j in d.users[v]:
+    for j in d.users(v):
       if open[j]:
         dec unknown[j]
         if unknown[j] == 1: stack.add j

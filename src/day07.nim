@@ -6,12 +6,68 @@
 import common
 
 type
-  Equation* = tuple[coef: seq[(int, int)], rhs: Pos]
+  Coefs* = object
+    ## The (variable, coefficient) terms of a line: one to three.
+    n: int
+    a: array[3, (int, int)]
+  Equation* = tuple[coef: Coefs, rhs: Pos]
+  Names* = object
+    ## Location names, kept in one buffer: `names[i]` makes the string.
+    text: string
+    ends: seq[int]
+  IntMap[V] = object
+    ## Open addressing for non-negative int keys (stored + 1; 0 = empty).
+    keys: seq[int]
+    vals: seq[V]
+    count: int
   Data* = object
-    names*: seq[string]
-    ids: Table[int, int]      # name code -> index
+    names*: Names
+    ids: IntMap[int]          # name code -> index
     eqs*: seq[Equation]
-    users*: seq[seq[int]]
+    userStart, userList: seq[int]   # equations by variable, flat
+
+func coefs(terms: varargs[(int, int)]): Coefs =
+  result.n = terms.len
+  for i, t in terms: result.a[i] = t
+func len*(c: Coefs): int = c.n
+func `[]`*(c: Coefs, i: int): (int, int) = c.a[i]
+iterator items*(c: Coefs): (int, int) =
+  for i in 0 ..< c.n: yield c.a[i]
+template terms(c: Coefs): untyped = c.a.toOpenArray(0, c.n - 1)
+
+func len*(n: Names): int = n.ends.len
+func `[]`*(n: Names, i: int): string = n.text[(if i == 0: 0 else: n.ends[i - 1]) ..< n.ends[i]]
+
+func initIntMap[V](n: int): IntMap[V] =
+  ## Room for `n` keys without growing.
+  let size = nextPowerOfTwo(2 * n + 2)
+  IntMap[V](keys: newSeq[int](size), vals: newSeqUninit[V](size))   # keys say what's set
+
+func slot(m: IntMap, key: int): int {.inline.} =
+  let mask = m.keys.len - 1
+  result = int((uint(key) * 0x9E3779B97F4A7C15'u) shr 40) and mask
+  while m.keys[result] != 0 and m.keys[result] != key + 1: result = (result + 1) and mask
+
+proc put[V](m: var IntMap[V], key: int, v: V) =
+  if 2 * (m.count + 1) > m.keys.len:
+    var bigger = initIntMap[V](2 * m.count + 2)
+    for i, k in m.keys:
+      if k != 0: bigger.put(k - 1, m.vals[i])
+    m = move(bigger)
+  let i = m.slot(key)
+  if m.keys[i] == 0: (m.keys[i] = key + 1; inc m.count)
+  m.vals[i] = v
+
+template withValue[V](m: IntMap[V], key: int, v, found, missing: untyped) =
+  let i = m.slot(key)
+  if m.keys[i] != 0:
+    let v {.inject.} = m.vals[i]
+    found
+  else: missing
+
+proc clear(m: var IntMap) =
+  zeroMem(m.keys[0].addr, m.keys.len * sizeof(int))
+  m.count = 0
 
 func code(s: openArray[char]): int =
   ## A name of up to 12 capital letters as a number, 5 bits per letter.
@@ -19,17 +75,27 @@ func code(s: openArray[char]): int =
 
 proc index*(d: Data, name: string): int =
   ## The index of a location, -1 if there is none of that name.
-  d.ids.getOrDefault(name.code, -1)
+  result = -1
+  d.ids.withValue(name.code, i): result = i
+  do: discard
+
+iterator users*(d: Data, v: int): int =
+  ## The equations with variable `v`.
+  for k in d.userStart[v] ..< d.userStart[v + 1]: yield d.userList[k]
 
 proc name(d: var Data, s: string, p: var int): int =
   ## The index of the name at `p` (added if new); moves `p` past it.
   let start = p
   while p < s.len and s[p] in {'A' .. 'Z'}: inc p
   let c = s.toOpenArray(start, p - 1).code
-  d.ids.withValue(c, i): return i[]
-  d.ids[c] = d.names.len
-  d.names.add s[start ..< p]
-  d.names.len - 1
+  d.ids.withValue(c, i): return i
+  do: discard
+  result = d.names.len
+  d.ids.put(c, result)
+  let at = d.names.text.len
+  d.names.text.setLen(at + p - start)
+  copyMem(d.names.text[at].addr, s[start].addr, p - start)
+  d.names.ends.add d.names.text.len
 
 proc vec(s: string, p: var int): Pos =
   ## A pair of signed numbers at `p`, like `+17,-161`; moves `p` past it.
@@ -52,17 +118,22 @@ proc imply(d: var Data) =
   proc link(d: var Data, a, b: int, twice: Pos, known = false): bool =  # pos(a) - pos(b) = twice / 2
     result = u.union(a, b, twice)
     if result and not known and twice.x mod 2 == 0 and twice.y mod 2 == 0:
-      d.eqs.add (@[(a, 1), (b, -1)], (twice.x div 2, twice.y div 2))
+      d.eqs.add (coefs((a, 1), (b, -1)), (twice.x div 2, twice.y div 2))
   let given = d.eqs.len
   for i in 0 ..< given:
     let e = d.eqs[i]
     if e.coef.len == 2: discard d.link(e.coef[0][0], e.coef[1][0], e.rhs * 2, known = true)
   let n = d.names.len         # pairs of roots as one key: a·n + b
+  var mids = 0
+  for i in 0 ..< given:
+    if d.eqs[i].coef.len == 3: inc mids
+  var ends = initIntMap[(int, Pos)](mids)                # both ends -> a midpoint
+  var midEnd = initIntMap[(int, Pos, Pos)](2 * mids)     # midpoint, end -> the other end
   var changed = true
   while changed:
     changed = false
-    var ends = initTable[int, (int, Pos)](given)         # both ends -> a midpoint
-    var midEnd = initTable[int, (int, Pos, Pos)](2 * given)  # midpoint, end -> the other end
+    ends.clear()
+    midEnd.clear()
     for i in 0 ..< given:
       let e = d.eqs[i]
       if e.coef.len != 3: continue
@@ -74,15 +145,19 @@ proc imply(d: var Data) =
         let sums = oa + ob - other[1]     # 2·((a + b) - (a' + b'))
         if sums.x mod 2 == 0 and sums.y mod 2 == 0:
           changed = d.link(m, other[0], (sums.x div 2, sums.y div 2)) or changed
-      do: ends[min(ra, rb) * n + max(ra, rb)] = (m, oa + ob)
+      do: ends.put(min(ra, rb) * n + max(ra, rb), (m, oa + ob))
       for (rx, ox, y) in [(ra, oa, e.coef[2][0]), (rb, ob, e.coef[1][0])]:
         midEnd.withValue(rm * n + rx, other):
           changed = d.link(y, other[0], (om - other[1]) * 2 - (ox - other[2])) or changed
-        do: midEnd[rm * n + rx] = (y, om, ox)
+        do: midEnd.put(rm * n + rx, (y, om, ox))
 
 proc parse*(input: string, implied = true): Data =
   ## With `implied`, also the "from" lines that follow from the input's
   ## structure (see `imply`), after the input's own.
+  result.ids = initIntMap[int](input.len div 24)  # (estimates: lines are ~28 chars)
+  result.eqs = newSeqOfCap[Equation](input.len div 16)
+  result.names.text = newStringOfCap(input.len div 4)
+  result.names.ends = newSeqOfCap[int](input.len div 16)
   var p = 0
   while p < input.len:
     if input[p] notin {'A' .. 'Z'}: (inc p; continue)
@@ -91,20 +166,25 @@ proc parse*(input: string, implied = true): Data =
     case input[p]
     of 'a':
       p += "at ".len
-      result.eqs.add (@[(x, 1)], input.vec(p))
+      result.eqs.add (coefs((x, 1)), input.vec(p))
     of 'b':
       p += "between ".len
       let a = result.name(input, p)
       p += " and ".len
-      result.eqs.add (@[(x, 2), (a, -1), (result.name(input, p), -1)], (0, 0))
+      result.eqs.add (coefs((x, 2), (a, -1), (result.name(input, p), -1)), (0, 0))
     else:
       let delta = input.vec(p)
       p += " from ".len
-      result.eqs.add (@[(x, 1), (result.name(input, p), -1)], delta)
+      result.eqs.add (coefs((x, 1), (result.name(input, p), -1)), delta)
   if implied: result.imply()
-  result.users = newSeq[seq[int]](result.names.len)
+  result.userStart = newSeq[int](result.names.len + 1)
+  for e in result.eqs:
+    for (v, _) in e.coef: inc result.userStart[v + 1]
+  for v in 1 .. result.names.len: result.userStart[v] += result.userStart[v - 1]
+  result.userList = newSeq[int](result.userStart[^1])
+  var fill = result.userStart
   for i, e in result.eqs:
-    for (v, _) in e.coef: result.users[v].add i
+    for (v, _) in e.coef: (result.userList[fill[v]] = i; inc fill[v])
 
 ## Plans the order in which equations should be added for a given target location.
 ## Without this, the solver is ~10x slower in part 2; and 50x slower in part 1.
@@ -115,7 +195,7 @@ proc plan*(d: Data, t: int): seq[int] =
   seen[t] = true
   var k = 0
   while k < queue.len:
-    for i in d.users[queue[k]]:
+    for i in d.users(queue[k]):
       if inComp[i]: continue
       inComp[i] = true
       for (v, _) in d.eqs[i].coef:
@@ -134,7 +214,7 @@ proc plan*(d: Data, t: int): seq[int] =
     for (v, _) in d.eqs[i].coef:
       if known[v]: continue
       known[v] = true
-      for j in d.users[v]:
+      for j in d.users(v):
         dec unknown[j]
         if unknown[j] <= 1 and not queued[j]: (queued[j] = true; stack.add j)
   for i, c in inComp:  # 3. the rest
@@ -145,7 +225,7 @@ proc plan*(d: Data, t: int): seq[int] =
 iterator resolve*(d: Data, eqs: seq[int], s: var SparseSystem): tuple[eq: int, fresh: seq[int]] =
   for i in eqs:
     let e = d.eqs[i]
-    yield (i, s.add(e.coef, [e.rhs.x, e.rhs.y]))
+    yield (i, s.add(e.coef.terms, [e.rhs.x, e.rhs.y]))
 
 func coords*(p: seq[Rat]): string =
   p.mapIt(if it.den == 1: $it.num else: $it.toFloat).join(",")
