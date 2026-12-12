@@ -350,20 +350,23 @@ proc reachable*[G, S](g: G, start: S): seq[S] =
   ## States reachable from `start` (flood fill), in BFS order.
   for (u, _, _) in bfs(g, start): result.add u
 
-proc pairwiseDistances*[G, S](g: G, points: openArray[S]): seq[seq[int]] =
+proc pairwiseDistances*[G, S](g: G, points: openArray[S], heap = false): seq[seq[int]] =
   ## d[i][j] between the given points (-1 if unreachable) – shrink a big maze
   ## to the few places that matter, then search over those (e.g. `heldKarp`).
+  ## `heap` searches with `dijkstraHeap`, for huge costs.
+  var idx = initTable[S, seq[int]]()
+  for j, b in points: idx.mgetOrPut(b, @[]).add j
   for i, a in points:
     var row = newSeqWith(points.len, -1)
     var left = points.len
-    var idx = initTable[S, seq[int]]()
-    for j, b in points: idx.mgetOrPut(b, @[]).add j
-    for (u, d, _) in dijkstra(g, a):
-      if u in idx:
-        for j in idx[u]:
-          row[j] = d
-          dec left
-        if left == 0: break
+    template visit(search: untyped) =
+      for (u, d, _) in search(g, a):
+        if u in idx:
+          for j in idx[u]:
+            row[j] = d
+            dec left
+          if left == 0: break
+    if heap: visit(dijkstraHeap) else: visit(dijkstra)
     result.add row
 
 proc components*[G, S](g: G, nodes: openArray[S]): seq[seq[S]] =
@@ -465,6 +468,7 @@ when isMainModule:
     check shortestPath(g, b.ids["a"], b.ids["d"]).path.mapIt(b.ids.key(it)) == @["a", "c", "b", "d"]
     let pd = pairwiseDistances(g, [b.ids["a"], b.ids["b"], b.ids["d"]])
     check pd == @[@[0, 3, 8], @[3, 0, 5], @[8, 5, 0]]
+    check pairwiseDistances(g, [b.ids["a"], b.ids["b"], b.ids["d"]], heap = true) == pd
     check g.reversed.len == 4
     check components(initGraph(5, [(0, 1, 1), (3, 4, 1)], directed = false), [0, 1, 2, 3, 4]).len == 3
 
