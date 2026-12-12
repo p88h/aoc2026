@@ -1,17 +1,15 @@
 ## Day 12 visualisation: `nimble vis 12` (add `sample` for the example input)
 ##
 ## All rooms, level by level, side by side. Level 0: each room's mundane map,
-## BFS from each live door (cells coloured by distance) and the shortest
-## routes between its doors (gold). Level k: each room is its recursive grid
-## of level-(k-1) rooms, each drawn as a glyph of what's left of it – arms from
-## its live doors to a hub (a block is one connected piece in practice) – and
-## the solution's Dijkstra runs over those doors (`wire`, exactly the graph
-## `expand` searches), from each live outer door in turn, then the shortest
-## routes between them. The table at the bottom fills in one row per level:
-## each room's block as the level above will see it. The shapes stop changing
-## after level 0 – only the distances grow, 19× per level – which is why the
-## whole 19^10-cell workshop collapses to a few numbers. Part 1 is room T's
-## left-to-right distance at level 9.
+## BFS from each live door (cells coloured by distance) and the routes between
+## its doors (gold). Levels 1 and 2: each room is its recursive grid of rooms
+## a level down, each drawn as a glyph of its table – arms from its live doors
+## to a hub – and the solution's BFS runs over those doors (`wire`, exactly the
+## graph `routes` searches) from each live door in turn, then the routes
+## between them. From level 3 on the routes are reused (`replay`): they are
+## traced again over the same grids and the tables are their sums. The table
+## at the bottom fills in one row per level: each room's block as the level
+## above sees it, and room T's distance across, which is part 1 at level 9.
 
 import std/[math, strutils], vislib, day12, algo/graph
 
@@ -25,6 +23,7 @@ const
   GapX = 16'f32
   GapY = 6'f32
   Margin = 8'f32
+  Search = 2                   # levels whose routes are searched (the solution's default)
   TableY = 872'f32             # the shapes table
   TableUnit = 3'f32
   TablePitch = 18'f32
@@ -38,7 +37,7 @@ type
     dist: seq[int]
     far: int                   # the largest distance
   Room = object
-    first: seq[int]            # level ≥ 1: door nodes of sub-room q start at first[q]
+    nodes: int                 # cells at level 0, door nodes (sub-room q's door s: q * 4 + s) above
     floods: seq[Flood]
     total: int
     routes: seq[seq[int]]      # slots, door to door
@@ -58,8 +57,6 @@ type
     stage: int                 # whose marks `paint` holds
     origin: seq[Vector2]
 
-func nodeCount(r: Room, g: int): int = (if r.first.len > 0: r.first[^1] else: g * g)
-
 ## Walks the parents back from `t` to the source.
 func trail(parent: seq[int], t: int): seq[int] =
   var u = t
@@ -70,37 +67,38 @@ func trail(parent: seq[int], t: int): seq[int] =
 
 proc levelZero(s: Show, i: int): Room =
   let m = s.d.mundane[i]
-  let (doors, cells) = openings(m)
-  let live = s.blocks[0][i].doors
-  for a, door in live:
-    let src = cells[doors.find(door)]
+  let b = s.blocks[0][i]
+  result.nodes = s.n * s.n
+  for a in 0 .. 3:
+    if not b.live(a): continue
     var f: Flood
     var parent = newSeq[int](s.n * s.n)
-    for (p, dist, par) in bfs(maze(m), src):
+    for (p, dist, par) in bfs(maze(m), doorCell(s.n, a)):
       f.marks.add(p.y * s.n + p.x)
       f.dist.add(dist)
       f.far = dist
       parent[p.y * s.n + p.x] = par.y * s.n + par.x
-    for b in a + 1 ..< live.len:
-      let t = cells[doors.find(live[b])]
-      if s.blocks[0][i].dist[a][b] >= 0: result.routes.add(trail(parent, t.y * s.n + t.x))
+    for e in a + 1 .. 3:
+      let t = doorCell(s.n, e)
+      if b[a][e] > 0: result.routes.add(trail(parent, t.y * s.n + t.x))
     result.total += f.marks.len
     result.floods.add(f)
 
-proc level(s: Show, k, i, side: int): Room =
-  let w = wire(s.d, s.blocks[k - 1], s.d.recursive[i], side)
-  result.first = w.first
+proc level(s: Show, k, i: int): Room =
+  let w = wire(s.d, s.blocks[k - 1], s.d.recursive[i])
   let b = s.blocks[k][i]
-  for a, door in b.doors:
+  result.nodes = w.graph.len
+  for a in 0 .. 3:
+    if not b.live(a): continue
     var f: Flood
     var parent = newSeq[int](w.graph.len)
-    for (u, dist, par) in dijkstraHeap(w.graph, w.outer[w.doors.find(door)]):
+    for (u, dist, par) in bfs(w.graph, w.outer[a]):
       f.marks.add(u)
       f.dist.add(dist)
       f.far = dist
       parent[u] = par
-    for e in a + 1 ..< b.doors.len:
-      if b.dist[a][e] >= 0: result.routes.add(trail(parent, w.outer[w.doors.find(b.doors[e])]))
+    for e in a + 1 .. 3:
+      if b[a][e] > 0: result.routes.add(trail(parent, w.outer[e]))
     result.total += f.marks.len
     result.floods.add(f)
 
@@ -108,19 +106,24 @@ proc init*(v: Vis): Show =
   let d = parse(v.input)
   result = Show(d: d, g: d.recursive[0].len, n: d.mundane[0].w, expected: part1(d))
   for blocks in levels(d, Levels): result.blocks.add(blocks)
-  var side = result.n
   var start = 0
   for k in 0 .. Levels:
     var st = Stage(start: start)
     for i in 0 ..< d.names.len:
-      var r = if k == 0: result.levelZero(i) else: result.level(k, i, side)
+      var r =
+        if k == 0: result.levelZero(i)
+        elif k <= Search: result.level(k, i)
+        else: Room(nodes: result.stages[Search].rooms[i].nodes,   # reused: the same routes, no search
+                   routes: result.stages[Search].rooms[i].routes)
       for rt in r.routes: r.routeLen = max(r.routeLen, rt.len)
       st.rooms.add(r)
-    if k > 0: side *= result.g
-    let secs = if k <= 1: 7.0 else: 3.0
-    st.frames = v.seconds(secs)
-    st.flood = int(st.frames.float * 0.62)
-    st.trace = int(st.frames.float * 0.25)
+    if k <= Search:
+      st.frames = v.seconds(7)
+      st.flood = int(st.frames.float * 0.62)
+      st.trace = int(st.frames.float * 0.25)
+    else:
+      st.frames = v.seconds(1.6)
+      st.trace = int(st.frames.float * 0.6)
     start += st.frames
     result.stages.add(st)
   result.total = start
@@ -137,23 +140,25 @@ proc init*(v: Vis): Show =
     "t80 @wave(sine) @delay(0.375, 0.45) v7 l8 [o4 e g b o5 e o4 b g  o4 e g c e g o5 c o4 g e" &
       "  o3 g o4 d g b g d  o3 a o4 c e a e c]")
 
-## A block's glyph: arms from its live doors to the hub, `u` px per unit.
-## `color(a)` per door, the hub `hub`.
-proc glyph(b: Block, side: int, x, y, u: float32, color: proc(a: int): Color, hub: Color) =
-  if b.doors.len == 0: return
-  for a, door in b.doors:
-    let c = color(a)
-    let s = float32(clamp(int((door.pos.float + 0.5) / side.float * 5), 0, 4))
-    case door.side
-    of 0, 1:
-      let x0 = if door.side == 0: x else: x + 2 * u
-      drawRectangle(Rectangle(x: x0, y: y + s * u, width: 3 * u, height: u), c)
-      drawRectangle(Rectangle(x: x + 2 * u, y: y + min(s, 2) * u, width: u, height: (abs(s - 2) + 1) * u), c)
-    else:
-      let y0 = if door.side == 2: y else: y + 2 * u
-      drawRectangle(Rectangle(x: x + s * u, y: y0, width: u, height: 3 * u), c)
-      drawRectangle(Rectangle(x: x + min(s, 2) * u, y: y + 2 * u, width: (abs(s - 2) + 1) * u, height: u), c)
-  drawRectangle(Rectangle(x: x + 2 * u, y: y + 2 * u, width: u, height: u), hub)
+## A block's glyph: arms from its live doors to the hub, `u` px per unit;
+## `color(s)` for door s.
+proc glyph(b: Block, x, y, u: float32, color: proc(s: int): Color, hub: Color) =
+  var any = false
+  for s in 0 .. 3:
+    if not b.live(s): continue
+    any = true
+    let c = color(s)
+    case s
+    of 0: drawRectangle(Rectangle(x: x, y: y + 2 * u, width: 3 * u, height: u), c)
+    of 1: drawRectangle(Rectangle(x: x + 2 * u, y: y + 2 * u, width: 3 * u, height: u), c)
+    of 2: drawRectangle(Rectangle(x: x + 2 * u, y: y, width: u, height: 3 * u), c)
+    else: drawRectangle(Rectangle(x: x + 2 * u, y: y + 2 * u, width: u, height: 3 * u), c)
+  if any: drawRectangle(Rectangle(x: x + 2 * u, y: y + 2 * u, width: u, height: u), hub)
+
+func dead(b: Block): bool =
+  for s in 0 .. 3:
+    if b.live(s): return false
+  true
 
 func floodColor(f: Flood, j: int): Color =
   viridis(float32(0.12 + 0.6 * f.dist[j].float / max(1, f.far).float))
@@ -163,7 +168,7 @@ proc catchUp(s: Show, k: int, counts: seq[int]) =
   if s.stage != k:
     s.stage = k
     s.paint.setLen(0)
-    for r in s.stages[k].rooms: s.paint.add(newSeq[Color](r.nodeCount(s.g)))
+    for r in s.stages[k].rooms: s.paint.add(newSeq[Color](r.nodes))
     s.painted = newSeq[int](s.stages[k].rooms.len)
   for i, r in s.stages[k].rooms:
     var j = s.painted[i]
@@ -192,19 +197,17 @@ proc drawRoom(s: Show, k, i: int, trace: float32) =
         drawRectangle(Rectangle(x: o.x + x.float32 * Pitch, y: o.y + y.float32 * Pitch, width: Pitch, height: Pitch), c)
   else:
     let sub = s.blocks[k - 1]
-    let side = s.n * s.g ^ (k - 1)
     let grid = s.d.recursive[i]
     for q in 0 ..< s.g * s.g:
       let b = sub[s.d.index[grid[q div s.g][q mod s.g]]]
       let x = o.x + float32(q mod s.g) * Pitch
       let y = o.y + float32(q div s.g) * Pitch
-      drawRectangle(Rectangle(x: x, y: y, width: Pitch, height: Pitch), if b.doors.len == 0: Dead else: theme.floor)
-      let base = r.first[q]
+      drawRectangle(Rectangle(x: x, y: y, width: Pitch, height: Pitch), if b.dead: Dead else: theme.floor)
       var hub = Arm
-      for a in 0 ..< b.doors.len:
-        if paint[base + a].a > 0: hub = paint[base + a]
-      glyph(b, side, x, y, Unit, proc(a: int): Color =
-        (let p = paint[base + a]; if p.a > 0: p else: Arm), hub)
+      for d in 0 .. 3:
+        if paint[q * 4 + d].a > 0: hub = paint[q * 4 + d]
+      glyph(b, x, y, Unit, proc(d: int): Color =
+        (let p = paint[q * 4 + d]; if p.a > 0: p else: Arm), hub)
   # the routes, growing from their first door
   let n = int(ceil(trace * r.routeLen.float32))
   for rt in r.routes:
@@ -214,12 +217,15 @@ proc drawRoom(s: Show, k, i: int, trace: float32) =
         drawRectangle(Rectangle(x: o.x + float32(u mod s.n) * Pitch + 2, y: o.y + float32(u div s.n) * Pitch + 2,
                                 width: Pitch - 4, height: Pitch - 4), Route)
       else:
-        var q = 0
-        while r.first[q + 1] <= u: inc(q)
-        let b = s.blocks[k - 1][s.d.index[s.d.recursive[i][q div s.g][q mod s.g]]]
-        let one = Block(doors: @[b.doors[u - r.first[q]]])
-        glyph(one, s.n * s.g ^ (k - 1), o.x + float32(q mod s.g) * Pitch, o.y + float32(q div s.g) * Pitch, Unit,
-              proc(a: int): Color = Route, Route)
+        let (q, d) = (u div 4, u mod 4)
+        let x = o.x + float32(q mod s.g) * Pitch
+        let y = o.y + float32(q div s.g) * Pitch
+        let u = Unit
+        case d
+        of 0: drawRectangle(Rectangle(x: x, y: y + 2 * u, width: 3 * u, height: u), Route)
+        of 1: drawRectangle(Rectangle(x: x + 2 * u, y: y + 2 * u, width: 3 * u, height: u), Route)
+        of 2: drawRectangle(Rectangle(x: x + 2 * u, y: y, width: u, height: 3 * u), Route)
+        else: drawRectangle(Rectangle(x: x + 2 * u, y: y + 2 * u, width: u, height: 3 * u), Route)
 
 proc drawTable(s: Show, v: Vis, rows: int) =
   let left = s.origin[0].x + 26
@@ -231,10 +237,9 @@ proc drawTable(s: Show, v: Vis, rows: int) =
     let y = TableY + 20 + k.float32 * TablePitch
     text($k, Vector2(x: left - 10, y: y + TablePitch / 2 - 1), 16, if k < rows: theme.text else: theme.dim, Right)
     if k >= rows: continue
-    let side = s.n * s.g ^ k
     for i, b in s.blocks[k]:
       let c = if s.d.names[i] == 'T': theme.gold else: theme.text
-      glyph(b, side, left + i.float32 * TablePitch, y, TableUnit, proc(a: int): Color = c, c)
+      glyph(b, left + i.float32 * TablePitch, y, TableUnit, proc(d: int): Color = c, c)
     let across = across(s.blocks[k][s.d.index['T']])
     text(insertSep($across, ','), Vector2(x: left + s.d.names.len.float32 * TablePitch + 190, y: y + TablePitch / 2 - 1),
          16, theme.gold, Right)
@@ -245,7 +250,7 @@ proc step*(s: Show, v: Vis): bool =
   while k < Levels and s.stages[k + 1].start <= f: inc(k)
   let st = s.stages[k]
   let local = f - st.start
-  let t = easeInOutSine(clamp(local / st.flood, 0, 1))
+  let t = if st.flood == 0: 1'f32 else: easeInOutSine(clamp(local / st.flood, 0, 1))
   let trace = clamp((local - st.flood) / st.trace, 0, 1)
   let done = v.frame >= s.total or local >= st.flood + st.trace
   var counts: seq[int]
@@ -253,7 +258,9 @@ proc step*(s: Show, v: Vis): bool =
   s.catchUp(k, counts)
   for i, name in s.d.names:
     let o = s.origin[i]
-    let live = s.blocks[k][i].doors.len
+    var live = 0
+    for d in 0 .. 3:
+      if s.blocks[k][i].live(d): inc(live)
     text($name, Vector2(x: o.x, y: o.y - NameH + 1), 16, if name == 'T': theme.gold else: theme.text)
     if s.g.float32 * Pitch >= 120:
       text($live & " doors", Vector2(x: o.x + s.g.float32 * Pitch, y: o.y - NameH + 1), 16, theme.dim, TopRight)
@@ -272,6 +279,8 @@ proc step*(s: Show, v: Vis): bool =
   let side = s.n * s.g ^ k
   v.hud(BottomRight, 420):
     h.stat("level", $k & " / " & $Levels)
+    h.stat("routes", if k == 0: "BFS in the maze" elif k <= Search: "BFS" else: "reused from " & $Search,
+           if k <= Search: theme.text else: theme.green)
     h.stat("workshop side", insertSep($side, ','))
     h.stat("T left → right", if done: insertSep($across, ',') else: "…", if done: theme.gold else: theme.dim)
     if k == Levels and done: h.check("part 1", across, s.expected)

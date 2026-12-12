@@ -2,29 +2,34 @@
 ##
 ## A room expanded k times and then deployed is a huge square, but a path only
 ## ever touches it through doors on its boundary, so all that matters is the
-## distance between each pair of its doors. A mundane room has 4 doors (BFS
-## inside it). A level-k room is a G×G grid of level-(k-1) rooms: Dijkstra over
-## their doors – linked inside a sub-room by its distance table, across a
-## shared wall by one step – gives the table between its own boundary doors.
-## Doors that reach no other door can't be on any path and are dropped, which
-## keeps every table tiny (in practice only the 4 centre doors survive).
+## distance between each pair of its doors. Mundane rooms have one door in the
+## middle of each side, and in practice only those middle doors ever lead
+## anywhere at any level (the room in the middle of each edge of a recursive
+## grid is the one that connects), so every room at every level is a 4×4 table
+## of steps between its left, right, top and bottom doors (BFS in the mundane
+## room at level 0).
 ##
-## Past the first levels the blocks keep their shape and the shortest routes
-## take the same turns at every level, only through bigger rooms: each route is
-## kept as a recipe (the sub-room door pairs it crosses, plus its steps across
-## walls), and once a level's recipes repeat the previous level's, the next
-## tables are those recipes summed over the tables below – no more searching.
-## (A route is only guaranteed shortest at the levels actually searched; the
-## sample test checks the replayed tables against a full search.)
+## A level-k room is a G×G grid of level-(k-1) rooms, and those connect like a
+## maze: no loops, so the route between two of its doors is unique, and BFS
+## over the sub-rooms' doors finds it. The route is a recipe: the sub-room door
+## pairs it crosses plus its steps over walls between sub-rooms, and the
+## room's table is that recipe summed over the tables a level below. Routes
+## only depend on which doors are live, and that settles after the first
+## expansion (in the sample, T loses two doors there), so the recipes found at
+## level 2 are reused for every level after that – no more searching, just sums.
 
 import common, par, grids, algo/graph, std/strutils
 
 type
-  Door* = tuple[side, pos: int]   ## side 0 left, 1 right, 2 top, 3 bottom; pos in cells along it
-  Block* = object
-    ## A room at some expansion level, reduced to its live doors.
-    doors*: seq[Door]
-    dist*: seq[seq[int]]          ## between doors, -1 if not connected
+  Block* = array[4, array[4, int]]
+    ## Steps between a room's doors – 0 left, 1 right, 2 top, 3 bottom – at
+    ## some expansion level; -1: no way through.
+  Use* = tuple[room, a, b: int]
+    ## A route crossing a sub-room of type `room` from its door a to door b
+  Route* = tuple[steps: int, uses: seq[Use]]
+    ## steps across walls between sub-rooms; steps -1: no route
+  Recipe* = array[4, array[4, Route]]
+    ## The routes between a room's doors through its sub-rooms.
   Data* = object
     names*: string                ## room names, in schematic order
     recursive*: seq[seq[string]]  ## G×G grids of room names
@@ -41,181 +46,106 @@ proc parse*(input: string): Data =
     result.recursive.add(common.lines(b[i + 1]))
     result.mundane.add(parseGrid(b[i + 2]))
 
-## The doors that reach some other door.
-func live(dist: seq[seq[int]]): seq[int] =
-  for a in 0 ..< dist.len:
-    for b in 0 ..< dist.len:
-      if a != b and dist[a][b] >= 0:
-        result.add(a)
-        break
+func live*(b: Block, s: int): bool =
+  ## Whether door s leads to another door.
+  for t in 0 .. 3:
+    if t != s and b[s][t] >= 0: return true
 
-## The block of the live doors.
-func pick(doors: seq[Door], dist: seq[seq[int]], keep: seq[int]): Block =
-  for a in keep:
-    result.doors.add(doors[a])
-    var row: seq[int]
-    for b in keep: row.add(dist[a][b])
-    result.dist.add(row)
+func doorCell*(n, s: int): Pos =
+  ## Where door s is in an n×n room.
+  let m = n div 2
+  [(0, m), (n - 1, m), (m, 0), (m, n - 1)][s]
 
-## The openings of a mundane room: its doors and their cells.
-proc openings*(m: Grid[char]): (seq[Door], seq[Pos]) =
-  let n = m.w
-  template door(side, pos: int, cell: Pos) =
-    if m[cell] == '.':
-      result[0].add((side, pos))
-      result[1].add(cell)
-  for i in 0 ..< n:
-    door(0, i, (0, i))
-    door(1, i, (n - 1, i))
-    door(2, i, (i, 0))
-    door(3, i, (i, n - 1))
-
-## Level 0: a mundane room, by BFS between its openings.
+## Level 0: a mundane room, by BFS between its doors.
 proc mundaneBlock*(m: Grid[char]): Block =
-  let (doors, cells) = openings(m)
+  var cells: array[4, Pos]
+  for s in 0 .. 3: cells[s] = doorCell(m.w, s)
   let dist = pairwiseDistances(maze(m), cells)
-  pick(doors, dist, live(dist))
+  for a in 0 .. 3:
+    for b in 0 .. 3: result[a][b] = dist[a][b]
 
-type
-  Wiring* = object
-    ## The graph inside a level-k room: the doors of its level-(k-1) sub-rooms.
-    graph*: Graph
-    first*: seq[int]     ## the doors of sub-room (r, c) are nodes first[r * G + c] ..
-    outer*: seq[int]     ## nodes on the room's own boundary
-    doors*: seq[Door]    ## and their doors there
-    places*: seq[Place]  ## and where those come from
-  Place* = tuple[side, along, room, door: int]
-    ## An outer door: door `door` of sub-room type `room`, the `along`-th on `side`
-  Use* = tuple[room, a, b: int]
-    ## A route crossing a sub-room of type `room` from its door a to door b
-  Route* = tuple[steps: int, uses: seq[Use]]
-    ## steps across walls between sub-rooms; steps -1: no route
-  Recipe* = object
-    ## How a block is made from the blocks a level below.
-    places*: seq[Place]
-    routes*: seq[seq[Route]]
+type Wiring* = object
+  ## The doors of a room's sub-rooms and how they connect: door s of sub-room
+  ## q = r * G + c is node q * 4 + s.
+  graph*: Graph
+  outer*: array[4, int]   ## the room's own doors: the middle sub-room's on each side
 
-## The wiring of a room whose recursive grid is `grid`, from the blocks of the
-## level below (`sub`, indexed like Data.names) each `side` cells wide.
-proc wire*(d: Data, sub: seq[Block], grid: seq[string], side: int): Wiring =
+proc wire*(d: Data, sub: seq[Block], grid: seq[string]): Wiring =
   let g = grid.len
-  result.first = newSeq[int](g * g + 1)
-  for k in 0 ..< g * g:
-    result.first[k + 1] = result.first[k] + sub[d.index[grid[k div g][k mod g]]].doors.len
-  proc blk(r, c: int): lent Block = sub[d.index[grid[r][c]]]
+  template blk(r, c: int): Block = sub[d.index[grid[r][c]]]
   var edges: seq[Edge]
   for r in 0 ..< g:
     for c in 0 ..< g:
+      let q = r * g + c
       let b = blk(r, c)
-      let base = result.first[r * g + c]
-      for a, door in b.doors:
-        for e in 0 ..< b.doors.len:
-          if e != a and b.dist[a][e] >= 0: edges.add((base + a, base + e, b.dist[a][e]))
-        let (nr, nc, opp) =
-          case door.side
-          of 0: (r, c - 1, 1)
-          of 1: (r, c + 1, 0)
-          of 2: (r - 1, c, 3)
-          else: (r + 1, c, 2)
-        if nr in 0 ..< g and nc in 0 ..< g:
-          for e, other in blk(nr, nc).doors:
-            if other == (opp, door.pos): edges.add((base + a, result.first[nr * g + nc] + e, 1))
-        else:
-          let along = if door.side < 2: r else: c
-          result.outer.add(base + a)
-          result.doors.add((door.side, along * side + door.pos))
-          result.places.add((door.side, along, d.index[grid[r][c]], a))
-  result.graph = initGraph(result.first[^1], edges)
+      for s in 0 .. 3:
+        for t in 0 .. 3:
+          if s != t and b[s][t] >= 0: edges.add((q * 4 + s, q * 4 + t, 1))
+      if c + 1 < g and b.live(1) and blk(r, c + 1).live(0):
+        edges.add((q * 4 + 1, (q + 1) * 4, 1))
+        edges.add(((q + 1) * 4, q * 4 + 1, 1))
+      if r + 1 < g and b.live(3) and blk(r + 1, c).live(2):
+        edges.add((q * 4 + 3, (q + g) * 4 + 2, 1))
+        edges.add(((q + g) * 4 + 2, q * 4 + 3, 1))
+  result.graph = initGraph(g * g * 4, edges)
+  let m = g div 2
+  result.outer = [(m * g) * 4, (m * g + g - 1) * 4 + 1, m * 4 + 2, ((g - 1) * g + m) * 4 + 3]
 
-## One level up: Dijkstra between the boundary doors of the wiring, and the
-## recipe of the routes it found.
-proc expand*(d: Data, sub: seq[Block], grid: seq[string], side: int): (Block, Recipe) =
-  let w = wire(d, sub, grid, side)
+## The route between each pair of a room's doors, by BFS through its sub-rooms
+## (whose tables are `sub`, indexed like Data.names).
+proc routes*(d: Data, sub: seq[Block], grid: seq[string]): Recipe =
+  let w = wire(d, sub, grid)
   let g = grid.len
-  var cell = newSeq[int](w.graph.len)        # node -> sub-room
-  for q in 0 ..< g * g:
-    for u in w.first[q] ..< w.first[q + 1]: cell[u] = q
-  var dist = newSeq[seq[int]](w.outer.len)
-  var parents = newSeq[seq[int]](w.outer.len)
-  for i, s in w.outer:
-    dist[i] = newSeq[int](w.outer.len)
-    parents[i] = newSeq[int](w.graph.len)
-    var at = newSeq[int](w.graph.len)
-    for x in at.mitems: x = -1
-    for (u, du, p) in dijkstraHeap(w.graph, s):
-      at[u] = du
-      parents[i][u] = p
-    for j, t in w.outer: dist[i][j] = at[t]
-  let keep = live(dist)
-  var recipe: Recipe
-  for a in keep:
-    recipe.places.add(w.places[a])
-    var row: seq[Route]
-    for b in keep:
-      var r: Route = (dist[a][b].clamp(-1, 0), @[])   # -1 none, 0 a door to itself
-      if a != b and dist[a][b] >= 0:
-        r.steps = 0
-        var v = w.outer[b]
-        while v != w.outer[a]:
-          let u = parents[a][v]
-          if cell[u] == cell[v]:
-            let q = cell[u]
-            r.uses.add((d.index[grid[q div g][q mod g]], u - w.first[q], v - w.first[q]))
-          else: inc(r.steps)
-          v = u
-      row.add(r)
-    recipe.routes.add(row)
-  (pick(w.doors, dist, keep), recipe)
+  var parent = newSeq[int](w.graph.len)
+  for a in 0 .. 3:
+    for x in parent.mitems: x = -1
+    for (u, _, p) in bfs(w.graph, w.outer[a]): parent[u] = p
+    for b in 0 .. 3:
+      result[a][b] = ((if a == b: 0 else: -1), @[])
+      if a == b or parent[w.outer[b]] < 0: continue
+      var r: Route = (0, @[])
+      var v = w.outer[b]
+      while v != w.outer[a]:
+        let u = parent[v]
+        if u div 4 == v div 4:
+          let q = u div 4
+          r.uses.add((d.index[grid[q div g][q mod g]], u mod 4, v mod 4))
+        else: inc(r.steps)
+        v = u
+      result[a][b] = r
 
-## One level up by an earlier level's recipe.
-func replay*(sub: seq[Block], r: Recipe, side: int): Block =
-  for p in r.places: result.doors.add((p.side, p.along * side + sub[p.room].doors[p.door].pos))
-  for row in r.routes:
-    var dist: seq[int]
-    for (steps, uses) in row:
-      var x = steps
-      if steps >= 0:
-        for (room, a, b) in uses: x += sub[room].dist[a][b]
-      dist.add(x)
-    result.dist.add(dist)
+## A room's table one level up: its recipe summed over the tables below.
+func replay*(sub: seq[Block], r: Recipe): Block =
+  for a in 0 .. 3:
+    for b in 0 .. 3:
+      result[a][b] = r[a][b].steps
+      if r[a][b].steps >= 0:
+        for (room, x, y) in r[a][b].uses: result[a][b] += sub[room][x][y]
 
 type Level = object
   d: ptr Data
-  cur: seq[Block]      ## the level below
-  next: seq[Block]     ## being built, one slot per room
-  recipes: seq[Recipe] ## and how
-  side: int            ## width of a block below, in cells
+  cur: seq[Block]        ## the level below
+  recipes: seq[Recipe]   ## one per room
 
-## All rooms reduced to blocks after each level, 0 (mundane) to `levels`;
-## the rooms of a level are independent, one shard each. With `replay`, once
-## a level's recipes repeat, the rest are replayed instead of searched.
-iterator levels*(d: Data, levels: int, replay = true): seq[Block] =
-  var w = Level(d: d.addr, next: newSeq[Block](d.names.len), side: d.mundane[0].w)
+## All rooms' tables after each level, 0 (mundane) to `levels`; routes are
+## searched for the first `search` levels (rooms in parallel) and reused
+## after that.
+iterator levels*(d: Data, levels: int, search = 2): seq[Block] =
+  var w = Level(d: d.addr, cur: newSeq[Block](d.names.len), recipes: newSeq[Recipe](d.names.len))
   shards(d.names.len, w.addr) do (i: int, w: ptr Level):
-    w.next[i] = mundaneBlock(w.d.mundane[i])
-  yield w.next
-  var stable = false
-  for _ in 1 .. levels:
-    w.cur = move(w.next)
-    w.next = newSeq[Block](d.names.len)
-    if stable:
-      for i in 0 ..< d.names.len: w.next[i] = replay(w.cur, w.recipes[i], w.side)
-    else:
-      let before = move(w.recipes)
-      w.recipes = newSeq[Recipe](d.names.len)
+    w.cur[i] = mundaneBlock(w.d.mundane[i])
+  yield w.cur
+  for k in 1 .. levels:
+    if k <= search:
       shards(d.names.len, w.addr) do (i: int, w: ptr Level):
-        (w.next[i], w.recipes[i]) = expand(w.d[], w.cur, w.d.recursive[i], w.side)
-      stable = replay and w.recipes == before
-    w.side *= d.recursive[0].len
-    yield w.next
+        w.recipes[i] = routes(w.d[], w.cur, w.d.recursive[i])
+    var next: seq[Block]
+    for r in w.recipes: next.add(replay(w.cur, r))
+    w.cur = next
+    yield w.cur
 
-## Fewest steps across a block from its left side to its right side.
-proc across*(b: Block): int =
-  result = -1
-  for a, x in b.doors:
-    for e, y in b.doors:
-      let w = b.dist[a][e]
-      if x.side == 0 and y.side == 1 and w >= 0 and (result < 0 or w < result): result = w
+## Fewest steps across a room from its left door to its right door.
+func across*(b: Block): int = b[0][1]
 
 proc part1*(d: Data): int =
   # the workshop is room T recursive (level 1), then 8 more expansions
@@ -293,10 +223,10 @@ Room "2":
   test "part 1":
     check $part1(parse(sample1)) == "19472200"
 
-  test "replayed levels match a full search":
+  test "reused routes match searching every level":
     let d = parse(sample1)
     var full, fast: seq[seq[Block]]
-    for b in levels(d, 9, replay = false): full.add(b)
+    for b in levels(d, 9, search = 9): full.add(b)
     for b in levels(d, 9): fast.add(b)
     check fast == full
 
