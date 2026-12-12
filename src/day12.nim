@@ -9,7 +9,7 @@
 ## Doors that reach no other door can't be on any path and are dropped, which
 ## keeps every table tiny (in practice only the 4 centre doors survive).
 
-import common, grids, algo/graph, std/strutils
+import common, par, grids, algo/graph, std/strutils
 
 type
   Door* = tuple[side, pos: int]   ## side 0 left, 1 right, 2 top, 3 bottom; pos in cells along it
@@ -96,18 +96,26 @@ proc expand*(d: Data, sub: seq[Block], grid: seq[string], side: int): Block =
           doors.add((door.side, (if door.side < 2: r else: c) * side + door.pos))
   prune(doors, pairwiseDistances(initGraph(first[^1], edges), outer, heap = true))
 
-## All rooms reduced to blocks after each level, 0 (mundane) to `levels`.
+type Level = object
+  d: ptr Data
+  cur: seq[Block]    ## the level below
+  next: seq[Block]   ## being built, one slot per room
+  side: int          ## width of a block below, in cells
+
+## All rooms reduced to blocks after each level, 0 (mundane) to `levels`;
+## the rooms of a level are independent, one shard each.
 iterator levels*(d: Data, levels: int): seq[Block] =
-  var cur: seq[Block]
-  for m in d.mundane: cur.add(mundaneBlock(m))
-  yield cur
-  var side = d.mundane[0].w
+  var w = Level(d: d.addr, next: newSeq[Block](d.names.len), side: d.mundane[0].w)
+  shards(d.names.len, w.addr) do (i: int, w: ptr Level):
+    w.next[i] = mundaneBlock(w.d.mundane[i])
+  yield w.next
   for _ in 1 .. levels:
-    var next: seq[Block]
-    for grid in d.recursive: next.add(expand(d, cur, grid, side))
-    cur = next
-    side *= d.recursive[0].len
-    yield cur
+    w.cur = move(w.next)
+    w.next = newSeq[Block](d.names.len)
+    shards(d.names.len, w.addr) do (i: int, w: ptr Level):
+      w.next[i] = expand(w.d[], w.cur, w.d.recursive[i], w.side)
+    w.side *= d.recursive[0].len
+    yield w.next
 
 ## Fewest steps across a block from its left side to its right side.
 proc across*(b: Block): int =
