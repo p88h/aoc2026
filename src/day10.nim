@@ -63,15 +63,22 @@ iterator adj*(f: Fleet, s: int): int =
 ## A broadcast sequence contains each robot's route (its blocked steps
 ## skipped), so the SCS of two routes is a lower bound. A shared step advances
 ## both routes, otherwise one of them waits. Cell 0 is the shelter.
-proc scs(d: Duo, i, j: int): int =
-  let x = addr(d.memo[i + j * d.ea.len])
-  if x[] > 0: return x[] - 1
-  if i == 0: return d.eb[j]
-  if j == 0: return d.ea[i]
+func known(d: Duo, i, j: int): int {.inline.} =
+  ## The bound if known (memo, or a robot at its shelter), else -1.
+  let m = d.memo[i + j * d.ea.len]
+  if m > 0: int(m) - 1 elif i == 0: d.eb[j] elif j == 0: d.ea[i] else: -1
+
+proc fill(d: Duo, i, j: int): int =
   let (pi, ki) = d.ra[i]
   let (pj, kj) = d.rb[j]
-  result = 1 + (if ki == kj: d.scs(pi, pj) else: min(d.scs(pi, j), d.scs(i, pj)))
-  x[] = int32(result + 1)
+  template sub(a, b: int): int =
+    (let x = d.known(a, b); if x >= 0: x else: d.fill(a, b))
+  result = 1 + (if ki == kj: sub(pi, pj) else: min(sub(pi, j), sub(i, pj)))
+  d.memo[i + j * d.ea.len] = int32(result + 1)
+
+proc scs(d: Duo, i, j: int): int {.inline.} =
+  result = d.known(i, j)
+  if result < 0: result = d.fill(i, j)
 
 ## Lower bound on the instructions left: the slowest robot, or pair of robots.
 proc remaining*(f: Fleet, s: State): int =
@@ -105,6 +112,18 @@ func route(f: Fleet, r: int): Route =
     for k, t in ms:
       if f.exit[r][t] == f.exit[r][c] - 1: result[^1] = (t, k)
 
+## `cells` stably sorted by exit distance (a counting sort: distances are small).
+func exitOrder(cells: seq[Pos], dist: Grid[int]): seq[Pos] =
+  var start: seq[int]
+  for q in cells:
+    if dist[q] + 2 > start.len: start.setLen(dist[q] + 2)
+    inc(start[dist[q] + 1])
+  for i in 1 ..< start.len: start[i] += start[i - 1]
+  result = newSeq[Pos](cells.len)
+  for q in cells:
+    result[start[dist[q]]] = q
+    inc(start[dist[q]])
+
 const exactPairs = 512                  ## pair states up to which exact bounds pay off
 
 proc initFleet*(g: Grid[char]): tuple[f: Fleet, start: State] =
@@ -114,7 +133,7 @@ proc initFleet*(g: Grid[char]): tuple[f: Fleet, start: State] =
   var place = 1
   for p, c in g:
     if c == '@':
-      let cells = reachable(m, p).sortedByIt(dist[it])  # exit order: the shelter is 0
+      let cells = reachable(m, p).exitOrder(dist)  # exit order: the shelter is 0
       for i, q in cells: local[q] = i
       var moves = newSeq[array[4, int]](cells.len)
       for i, q in cells:
@@ -134,10 +153,53 @@ proc initFleet*(g: Grid[char]): tuple[f: Fleet, start: State] =
       else: continue
       result.f.duos.add(d)
 
+## The A* for two robots: both cells travel in the queue entries (no unpacking),
+## distances are int32 (+1, negated once settled), buckets by f = g + h.
+iterator duoSearch(f: Fleet, start: State): tuple[s: State, d: int, parent: State] =
+  type Entry = tuple[i, j: int32, p: int]
+  let (m0, m1) = (f.moves[0].addr, f.moves[1].addr)
+  let (e0, e1) = (f.exit[0].addr, f.exit[1].addr)
+  let duo = if f.duos.len > 0: f.duos[0] else: nil
+  let n = m0[].len
+  template h(i, j: int): int =
+    max(max(e0[i], e1[j]), (if duo != nil: duo.scs(i, j) else: 0))
+  var dist = newSeq[int32](f.len)       # g + 1; negative: settled
+  let (si, sj) = (start.k mod n, start.k div n)
+  let h0 = h(si, sj)
+  var buckets = @[@[(int32(si), int32(sj), start.k)]]
+  var lens = @[1]                       # stack heights: buckets keep their storage
+  dist[start.k] = 1
+  var cur = 0
+  while cur < buckets.len:
+    if lens[cur] == 0:
+      inc(cur)
+      continue
+    dec(lens[cur])
+    let (i, j, p) = buckets[cur][lens[cur]]
+    let u = int(i) + int(j) * n
+    if dist[u] < 0: continue
+    let g = dist[u]
+    dist[u] = -g
+    yield (State(k: u), int(g - 1), State(k: p))
+    if e0[i] == 0 and e1[j] == 0: break
+    for k in 0 ..< 4:
+      let (a, b) = (m0[i][k], m1[j][k])
+      let v = a + b * n
+      if v == u or dist[v] < 0 or (dist[v] > 0 and dist[v] <= g + 1): continue
+      dist[v] = g + 1
+      let b2 = int(g) + h(a, b) - h0
+      if b2 >= buckets.len: (buckets.setLen(b2 + 1); lens.setLen(b2 + 1))
+      if lens[b2] == buckets[b2].len: buckets[b2].add((int32(a), int32(b), u))
+      else: buckets[b2][lens[b2]] = (int32(a), int32(b), u)
+      inc(lens[b2])
+      cur = min(cur, b2)
+
 ## The A* over the group's states, as it settles them, up to the goal (all
-## robots on shelters). With 1-2 robots the states are ints, kept in flat arrays.
+## robots on shelters). One robot: int states in flat arrays; two: `duoSearch`.
 iterator search*(f: Fleet, start: State): tuple[s: State, d: int, parent: State] =
-  if f.radix.len <= 2:
+  if f.radix.len == 2:
+    for e in f.duoSearch(start): yield e
+  elif f.radix.len == 1:
     for (s, d, p) in astar(f, start.k, proc(s: int): int = f.remaining(State(k: s))):
       yield (State(k: s), d, State(k: p))
       if f.remaining(State(k: s)) == 0: break
@@ -148,9 +210,9 @@ iterator search*(f: Fleet, start: State): tuple[s: State, d: int, parent: State]
 
 proc broadcast*(g: Grid[char]): int =
   let (f, start) = initFleet(g)
-  for (s, d, _) in f.search(start):
-    if f.remaining(s) == 0: return d
-  -1
+  var last = (s: start, d: -1)
+  for (s, d, _) in f.search(start): last = (s, d)   # the search stops at the goal
+  if f.remaining(last.s) == 0: last.d else: -1
 
 type Work = object
   d: ptr Data
